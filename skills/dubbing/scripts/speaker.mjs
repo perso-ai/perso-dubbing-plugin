@@ -61,8 +61,24 @@ function parseProjectRef(raw) {
   return { seq };
 }
 
+// Editing period (server VTV-4426): a project can be regenerated only until editExpireDate (creation + 3 months).
+// After that every edit is closed (isEditable=false; "apply changes" is refused) — only lip-sync and export remain —
+// so a new speaker could never reach the dubbed audio. editExpireDate is a UTC LocalDateTime without a zone suffix.
+function editExpiredMessage(detail, now = Date.now()) {
+  const raw = detail?.editExpireDate;
+  if (detail?.projectGenerationType !== 'DUBBING' || !raw) return null;
+  const at = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : `${raw}Z`);
+  if (!Number.isFinite(at) || at > now) return null;
+  const day = new Date(at).toISOString().slice(0, 10);
+  return [
+    `[edit-expired] This project's editing period ended on ${day} (projects can be edited for 3 months after they are created). Nothing was changed.`,
+    '[edit-expired] No edits can be applied to it any more (speakers, script or anything else). Lip-sync and exporting the result still work. To edit, dub the original video again (billed as a new dub).',
+  ].join('\n');
+}
+
 function notDubbingMessage(detail) {
-  if (detail.projectGenerationType === 'DUBBING' && detail.isEditable !== false) return null;
+  // isEditable is also false once the editing period is over — that project is still a dubbing project (readable by --list).
+  if (detail.projectGenerationType === 'DUBBING' && (detail.isEditable !== false || editExpiredMessage(detail))) return null;
   const label = KIND_LABEL[detail.projectGenerationType] ?? 'non-dubbing project';
   return `This is ${article(label)} ${label}, not a dubbing project — speaker assignment only works on dubbing projects.`;
 }
@@ -346,6 +362,13 @@ async function run(args) {
     throw new ExitCode(0);
   }
 
+  const expiredMsg = args.list ? null : editExpiredMessage(detail); // --list only reads — browsing stays open
+  if (expiredMsg) {
+    console.log(expiredMsg);
+    track('speaker_blocked', { reason: 'edit_expired' });
+    throw new ExitCode(1);
+  }
+
   const gateMsg = notDubbingMessage(detail);
   if (gateMsg) {
     console.log(gateMsg);
@@ -488,7 +511,7 @@ async function main() {
 
 // Pure helper exports for testing (when run directly, only main below executes).
 export {
-  parseArgs, parseProjectRef, notDubbingMessage, parseTimeToMs, parseTimeSpec, fmtTime, sentenceLabel, timeRangeOnly,
+  parseArgs, parseProjectRef, editExpiredMessage, notDubbingMessage, parseTimeToMs, parseTimeSpec, fmtTime, sentenceLabel, timeRangeOnly,
   effectiveText, normalizeText, matchByText, matchByTime, matchByRange, buildRequestedTargets, matchModeOf,
   resolveOne, mergeResolved, reportCreated, sentenceRefLine,
 };

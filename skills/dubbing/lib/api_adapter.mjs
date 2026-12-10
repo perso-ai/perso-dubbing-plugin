@@ -50,18 +50,20 @@ const regDurationSec = (r) => {
   return Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : null;
 };
 
-/** prepared({source,localPath|sourceUrl,originalName}) → { seq:mediaSeq, kind:'video'|'audio', durationSec:number|null, originalName:string|null } */
-export async function upload(prepared, spaceSeq) {
+/** prepared({source,localPath|sourceUrl,originalName}) → { seq:mediaSeq, kind:'video'|'audio', durationSec:number|null, originalName:string|null }
+ *  sttMode: the upload is for a subtitle (STT) project — on a paid plan the server then checks the STT length
+ *  limit (2 hours) instead of the plan's dubbing limit. Free plans keep the plan limit either way. */
+export async function upload(prepared, spaceSeq, { sttMode = false } = {}) {
   if (prepared.source === 'external') {
     const r = await put('/file/api/upload/video/external', {
-      body: { space_seq: spaceSeq, url: prepared.sourceUrl },
+      body: { space_seq: spaceSeq, url: prepared.sourceUrl, ...(sttMode ? { stt_mode: true } : {}) },
     });
     return { seq: r.seq, kind: 'video', durationSec: regDurationSec(r), originalName: r.originalName ?? null };
   }
-  return uploadLocal(prepared.localPath, prepared.originalName, spaceSeq);
+  return uploadLocal(prepared.localPath, prepared.originalName, spaceSeq, { sttMode });
 }
 
-async function uploadLocal(localPath, fileName, spaceSeq) {
+async function uploadLocal(localPath, fileName, spaceSeq, { sttMode = false } = {}) {
   const name = fileName || basename(localPath);
 
   // 1) SAS token (fileName is encoded by URLSearchParams)
@@ -85,7 +87,7 @@ async function uploadLocal(localPath, fileName, spaceSeq) {
   //    If both video and audio are rejected, it's an unsupported format (UnsupportedMediaError) → the caller suggests conversion.
   const fileUrl = blobSasUrl.split('?')[0];
   const reg = async (k) => {
-    const r = await put(`/file/api/upload/${k}`, { body: { spaceSeq, fileUrl, fileName: name } });
+    const r = await put(`/file/api/upload/${k}`, { body: { spaceSeq, fileUrl, fileName: name, ...(sttMode ? { sttMode: true } : {}) } });
     return { seq: r.seq, kind: k, durationSec: regDurationSec(r) };
   };
   // Only length/size errors (F4008/F4004) are thrown as-is so the caller can split. Other register rejections (401, audio failure after F4007, etc.)

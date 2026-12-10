@@ -61,6 +61,16 @@ export const messages = {
     ].join('\n');
   },
 
+  // [free-limit] stop: lip-sync needs a paid plan (the server refuses it on Free). Printed before any upload
+  // or request, so nothing was billed. lipsyncOnly: the user asked to lip-sync an existing dub (no fallback).
+  //   { lipsyncOnly }
+  freeLipsync: ({ lipsyncOnly = false } = {}) => [
+    '[free-limit] Lip-sync needs a paid plan (Starter or higher), and this space is on Free. Nothing was uploaded or billed.',
+    lipsyncOnly
+      ? '[free-limit] Ask the user to upgrade first (node scripts/billing.mjs options gives a payment link), then re-run the same command.'
+      : '[free-limit] Ask the user: dub without lip-sync (re-run the same command without --lipsync), or upgrade first (node scripts/billing.mjs options gives a payment link) and re-run as is.',
+  ].join('\n'),
+
   // [free-limit] stop: media over the plan's length/size limit. The free plan gets no split offer
   // ([split-confirm]) — there is no proceed flag, only a shorter file or an upgrade.
   //   { tag, reason:'length'|'size', limitMs }

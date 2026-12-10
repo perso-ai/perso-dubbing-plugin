@@ -41,7 +41,7 @@ export const FREE_PREVIEW_MS = 30_000;
 // Credit pre-check estimate (per second of video). The server's billing is authoritative — these only power an upfront warning.
 export const CREDIT_RATE_DUB = 1;
 export const CREDIT_RATE_LIPSYNC = 2;
-export const CREDIT_RATE_SEPARATION = 0.5;
+export const CREDIT_RATE_SEPARATION = 0.05; // same per-second rate as STT (server QuotaCalculationStrategy)
 // 4K+ sources are billed ×3 for dubbing/lip-sync on pro/business/enterprise plans only.
 export const UHD_CREDIT_MULT = 3;
 export const UHD_BILLED_TIERS = ['pro', 'business', 'enterprise'];

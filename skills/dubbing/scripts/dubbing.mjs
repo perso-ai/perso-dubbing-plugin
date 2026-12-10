@@ -12,7 +12,7 @@ import { ExitCode, UsageError, isAuthError, friendlyError, errorClass, errorCode
 import { expandInputs, prepareInput } from '../lib/input.mjs';
 import { getPlanStatus, spacePlanProps, isFreePlan, spaceTier } from '../lib/space.mjs';
 import { getLanguageIndex, resolveLanguage, languageOptions, supportedSummary, entrySupportsModel } from '../lib/languages.mjs';
-import { SERVER_DEFAULT_CANDIDATES, normalizeTtsModel, modelAllowedOnTier, supportsLipsync, MODEL_NOTE, targetModels, dubRate } from '../lib/tts_models.mjs';
+import { DEFAULT_MODEL, normalizeTtsModel, modelAllowedOnTier, supportsLipsync, MODEL_NOTE, MIN_PLAN, targetModels, dubRate, modelFor, modelsInUse } from '../lib/tts_models.mjs';
 import { resolveChunks, recutChunk, SplitConfirmNeeded } from '../lib/split.mjs';
 import { runSchedule } from '../lib/scheduler.mjs';
 import { download, getStatus, getProjectDetail, upload, requestAudioSeparation, downloadSeparation, classifyUploadError } from '../lib/api_adapter.mjs';
@@ -90,11 +90,13 @@ const USAGE = [
   '  --out           <file|folder> — an existing folder (or a path ending in / or \\) collects the results inside it;',
   '                  any other path is the output file itself (the real extension is added when it has none)',
   '  --target        language code(s), comma-separated — a code (en, ja) or a regional tag (en-GB, pt-PT, es-ES)',
-  '  --tts-model     TTS voice model: linnet_4 · linnet_3 · oriole · wren · finch (Pro plan or higher, 0.2 credit/s) · nightingale (Pro plan or higher,',
-  '                  3 credits/s during the launch event — regular 6, lip-sync not available yet). Omitted → the server picks its default',
+  '  --tts-model     TTS voice model: linnet_4 · linnet_4_lite (Starter plan or higher, 0.24 credit/s) · linnet_3 · oriole · wren ·',
+  '                  finch (Pro plan or higher, 0.2 credit/s) · nightingale (Starter plan or higher, 6 credits/s). Omitted → the server picks its default.',
+  '                  Per language: <lang>=<model>, comma-separated, e.g. --tts-model en-GB=oriole (other targets keep the default)',
+  '                  or --tts-model nightingale,en-GB=oriole (one run-wide model plus per-language exceptions)',
   '  --lipsync       dub, then generate the lip-synced video (extra credits; takes much longer than dubbing)',
   '  --lipsync-only  lip-sync an already-dubbed project (uses the [project-ref] line printed by a finished run; no re-dub charge)',
-  '  --separate      split the source into voice / background / sub-background audio tracks (no dubbing; ~0.5 credit per second)',
+  '  --separate      split the source into voice / background / sub-background audio tracks (no dubbing; ~0.05 credit per second)',
   '  --force         skip the upfront credit-estimate gate of --lipsync',
   '  --no-save       leave the result on the server without downloading it (single/unsplit input only; not with --lipsync)',
   '  --allow-split   confirm the automatic split → process → merge of an over-limit input (set on the re-run after [split-confirm])',
@@ -122,13 +124,28 @@ function parseArgs(argv) {
       throw new UsageError(`Unknown option: ${t}`); // typos must not be swallowed as input paths
     } else a.inputs.push(t); // positional args (multiple): URL/path/folder may be mixed
   }
-  // One model per run, always carried by its current name. No --tts-model → null: the request carries no
-  // model and the server applies its default. ttsModelExplicit: the user chose a model.
+  // --tts-model: at most one run-wide model plus <lang>=<model> entries for single targets, always carried by the
+  // current model names. No run-wide model → null: those targets' requests carry no model (server default).
+  // ttsModelExplicit: the user chose a model somewhere; ttsModels: the per-language entries (keys as typed —
+  // validateLanguages re-keys them to the list's tokens).
   a.ttsModelExplicit = a.ttsModel != null;
+  a.ttsModels = {};
   if (a.ttsModelExplicit) {
-    const m = normalizeTtsModel(a.ttsModel);
-    if (!m) throw new UsageError(`Unknown --tts-model "${a.ttsModel}" — use linnet_4, linnet_3, oriole, wren, finch or nightingale (or omit it for the server default).`);
-    a.ttsModel = m;
+    const unknown = (v) => new UsageError(`Unknown --tts-model "${v}" — use linnet_4, linnet_4_lite, linnet_3, oriole, wren, finch or nightingale (or <lang>=<model> for one language, or omit it for the server default).`);
+    let base = null;
+    for (const item of String(a.ttsModel).split(',').map((x) => x.trim()).filter(Boolean)) {
+      const eq = item.indexOf('=');
+      if (eq < 0) {
+        if (base) throw new UsageError('--tts-model takes one run-wide model; give other models per language as <lang>=<model>.');
+        base = normalizeTtsModel(item) ?? (() => { throw unknown(item); })();
+      } else {
+        const lang = item.slice(0, eq).trim();
+        const m = normalizeTtsModel(item.slice(eq + 1));
+        if (!lang || !m) throw unknown(item);
+        a.ttsModels[lang] = m;
+      }
+    }
+    a.ttsModel = base;
   } else a.ttsModel = null;
   return a;
 }
@@ -137,12 +154,12 @@ function parseArgs(argv) {
 // instead of a mid-run "try again". Best-effort — if the list can't be fetched, let the server decide.
 // Targets keep their regional tag (en-GB); a source tag is dropped — detection has no regional variants.
 // The voice model is checked per target too: a model the user chose that a target can't use is a permanent
-// error (exit 1); when no model was chosen and the server default can't dub a target (it supports none of
-// SERVER_DEFAULT_CANDIDATES), the targets come back in `modelless` so the caller can ask ([model-select]) —
-// never switch silently to a model that may cost more.
-async function validateLanguages(targets, source, { ttsModel = null, explicit = false } = {}) {
+// error (exit 1); a target with no chosen model whose language lacks DEFAULT_MODEL comes back in `modelless`
+// so the caller can ask ([model-select]) — never leave it to the server's fallback model, which the user did not pick.
+// overrides (<lang>=<model>) are re-keyed to the list's tokens; an entry for a language that isn't a target is an error.
+async function validateLanguages(targets, source, { ttsModel = null, overrides = {}, explicit = false } = {}) {
   const index = await getLanguageIndex();
-  if (!index.size) return { targets, source, modelless: [] };
+  if (!index.size) return { targets, source, modelless: [], overrides, entries: [] };
   const reject = (field, token, hint) => {
     track('lang_invalid', { field });
     const options = languageOptions(index, token); // known code, unknown tag → that language's options
@@ -156,14 +173,21 @@ async function validateLanguages(targets, source, { ttsModel = null, explicit = 
   if (source && source !== 'auto') {
     src = resolveLanguage(index, source)?.code ?? reject('source', source, ' (use "auto" to detect)');
   }
-  const modelless = ttsModel
-    ? entries.filter((e) => !entrySupportsModel(e, ttsModel))
-    : entries.filter((e) => !SERVER_DEFAULT_CANDIDATES.some((m) => entrySupportsModel(e, m)));
-  if (explicit && modelless.length) {
-    for (const e of modelless) console.error(`"${e.token}" (${e.name}) does not support ${ttsModel}. Supported for it: ${e.models.join(', ') || 'none'}`);
+  const keyed = {};
+  for (const [lang, m] of Object.entries(overrides ?? {})) {
+    const e = resolveLanguage(index, lang);
+    const hit = e && entries.find((x) => x.token === e.token);
+    if (!hit) { console.error(`--tts-model ${lang}=${m.toLowerCase()}: "${lang}" is not one of the --target languages (${entries.map((x) => x.token).join(', ')}).`); throw new ExitCode(1); }
+    keyed[hit.token] = m;
+  }
+  const chosen = (e) => modelFor(ttsModel, keyed, e.token);
+  const wrong = entries.filter((e) => chosen(e) && !entrySupportsModel(e, chosen(e)));
+  if (explicit && wrong.length) {
+    for (const e of wrong) console.error(`"${e.token}" (${e.name}) does not support ${chosen(e)}. Supported for it: ${e.models.join(', ') || 'none'}`);
     throw new ExitCode(1);
   }
-  return { targets: entries.map((e) => e.token), source: src, modelless };
+  const modelless = entries.filter((e) => !chosen(e) && !entrySupportsModel(e, DEFAULT_MODEL));
+  return { targets: entries.map((e) => e.token), source: src, modelless, overrides: keyed, entries };
 }
 
 // [model-plan]: the chosen model is not sold on this space's plan. Printed before any upload or billing.
@@ -171,25 +195,38 @@ async function validateLanguages(targets, source, { ttsModel = null, explicit = 
 function modelPlanMessage(model, tier) {
   const others = Object.keys(MODEL_NOTE).filter((m) => m !== model && modelAllowedOnTier(m, tier));
   return [
-    `[model-plan] ${model} needs a Pro plan or higher — this space is on ${tier}.`,
+    `[model-plan] ${model} needs a ${MIN_PLAN[model] ?? 'higher'} plan or higher — this space is on ${tier}.`,
     '[model-plan] Ask the user: switch to another voice model, or dub without choosing one (the server default model)?',
     `[model-plan] Models available on this plan: ${others.map((m) => `${m.toLowerCase()} (${MODEL_NOTE[m]})`).join(', ')}.`,
     '[model-plan] Re-run the same command with --tts-model <model>, or without --tts-model for the default.',
   ].join('\n');
 }
 
-// [model-select]: the default model can't dub these targets — list what each one can use on this space.
-function modelSelectMessage(entries, tier, lipsync) {
+// [model-select]: the default model (DEFAULT_MODEL) can't dub these targets — list the models each one can use on
+// this space and let the user pick per language. The pick applies to that language only (<lang>=<model>).
+// blocked: { token: model } — a <lang>=<model> choice this plan doesn't allow; that language is asked again.
+function modelSelectMessage(entries, tier, lipsync, { ttsModel = null, overrides = {}, blocked = {} } = {}) {
   const lines = [];
+  const label = (m) => m.toLowerCase();
   for (const e of entries) {
-    const opts = (e.models ?? []).filter((m) => normalizeTtsModel(m));
-    lines.push(`[model-select] The default voice model is not available for "${e.token}" (${e.name}).`);
+    const opts = (e.models ?? []).map((m) => normalizeTtsModel(m)).filter(Boolean);
+    if (blocked[e.token]) {
+      const m = blocked[e.token];
+      const keepDefault = entrySupportsModel(e, DEFAULT_MODEL) ? ` (or drop ${e.token}=${label(m)} to use the default voice model)` : '';
+      lines.push(`[model-select] ${label(m)} chosen for "${e.token}" (${e.name}) needs a ${MIN_PLAN[m] ?? 'higher'} plan or higher — this space is on ${tier}. Choose another model for it${keepDefault}.`);
+    } else lines.push(`[model-select] "${e.token}" (${e.name}) can't use the default voice model, so a model has to be chosen for it.`);
     if (!opts.length) { lines.push(`[model-select] No voice model can dub "${e.token}" — choose another target language.`); continue; }
-    const desc = opts.map((m) => `${m} (${MODEL_NOTE[m]}${modelAllowedOnTier(m, tier) ? '' : ` — not on this ${tier} plan`})`).join(', ');
-    lines.push(`[model-select] Models available for it: ${desc}.`);
-    if (lipsync && opts.every((m) => !supportsLipsync(m))) lines.push(`[model-select] Lip-sync for ${opts.join('/')} is still in preparation — drop --lipsync, or choose another target language.`);
+    const allowed = opts.filter((m) => modelAllowedOnTier(m, tier) && (!lipsync || supportsLipsync(m)));
+    const higher = opts.filter((m) => !allowed.includes(m));
+    if (allowed.length) lines.push(`[model-select] Models for "${e.token}" on this plan: ${allowed.map((m) => `${label(m)} (${MODEL_NOTE[m] ?? 'see the model table'})`).join(', ')}.`);
+    else lines.push(`[model-select] None of the models for "${e.token}" is available on this ${tier} plan.`);
+    if (higher.length) lines.push(`[model-select] Also for "${e.token}" with a higher plan: ${higher.map((m) => `${label(m)} (${MODEL_NOTE[m] ?? ''})`).join(', ')}.`);
   }
-  lines.push('[model-select] Ask the user which model to use, then re-run the same command with --tts-model <model>.');
+  const keep = Object.entries(overrides).filter(([t]) => !blocked[t]).map(([t, m]) => `${t}=${label(m)}`);
+  const base = ttsModel ? [label(ttsModel)] : [];
+  const example = [...base, ...keep, ...entries.map((e) => `${e.token}=<model>`)].join(',');
+  lines.push('[model-select] Ask the user which model to use for each language listed above (the other languages keep their model).');
+  lines.push(`[model-select] Then re-run the same command with --tts-model ${example}.`);
   return lines.join('\n');
 }
 
@@ -244,9 +281,9 @@ const overFreePreview = (ms) => Number.isFinite(ms) && ms > FREE_PREVIEW_MS;
 // user's OK first (--allow-preview) because the rest is dropped. Nothing here is billed — uploads are free,
 // the gate runs before any translate request. Free runs never auto-split: an over-limit input stops with
 // [free-limit] instead of offering [split-confirm] (handled by the caller's SplitConfirmNeeded branch).
-async function freeChunks(inp, spaceSeq, { tag, allowPreview, lipsync, log, notify }) {
+async function freeChunks(inp, spaceSeq, { tag, allowPreview, log, notify }) {
   const gate = (trimmable) => new FreeLimitNeeded(messages.freePreviewGate({
-    tag, previewMs: FREE_PREVIEW_MS, action: lipsync ? 'dubbed and lip-synced' : 'dubbed', trimmable,
+    tag, previewMs: FREE_PREVIEW_MS, action: 'dubbed', trimmable,
   }));
   const whole = async (prepared) => (await resolveChunks(prepared, spaceSeq, { log, notify, allowSplit: false })).chunks;
   const msOf = (sec) => (Number.isFinite(sec) && sec > 0 ? sec * 1000 : null);
@@ -396,7 +433,7 @@ function buildManifest(ctx, perInput, results, prevDone = {}) {
     if (e) done[`${r.inputId}|${r.index}|${r.target}`] = e;
   }
   return {
-    version: 5, spaceSeq: ctx.spaceSeq, opts: { source: ctx.source, ttsModel: ctx.ttsModel ?? null }, targets: ctx.targets, out: ctx.out ?? null,
+    version: 5, spaceSeq: ctx.spaceSeq, opts: { source: ctx.source, ttsModel: ctx.ttsModel ?? null, ttsModels: ctx.ttsModels ?? {} }, targets: ctx.targets, out: ctx.out ?? null,
     lipsync: !!ctx.lipsync, stop_reason: ctx.stopReason ?? null,
     inputs: perInput.map((p) => ({
       inputId: p.inputId, ref: p.ref,
@@ -469,7 +506,7 @@ function emitProjectRef(pin, tRes, target, ctx, { lipsync }) {
   if (!parts.some((p) => p.seq != null)) return;
   const input = pin.ref?.localPath ?? pin.ref?.sourceUrl ?? null;
   // model: the voice model of the dub (absent on lip-sync-only runs) — lets --lipsync-only refuse a NIGHTINGALE dub up-front.
-  console.log(`[project-ref] ${JSON.stringify({ v: 1, space: ctx.spaceSeq, input, lang: target, parts, lipsync: !!lipsync, model: ctx.ttsModel })}`);
+  console.log(`[project-ref] ${JSON.stringify({ v: 1, space: ctx.spaceSeq, input, lang: target, parts, lipsync: !!lipsync, model: modelFor(ctx.ttsModel, ctx.ttsModels, target) })}`);
 }
 
 // Group the global pool results by input and language to merge and save them, and if incomplete (credit/download failure), preserve resume state as a manifest.
@@ -614,7 +651,7 @@ async function finishPool(allResults, perInput, ctx) {
   if (dlByInput.size) {
     const planProps = await spacePlanProps(ctx.spaceSeq);
     const dlMode = ctx.lipsyncOnly ? 'lipsync-only' : ctx.lipsync ? 'lipsync' : 'dub';
-    for (const parts of dlByInput.values()) track('download_failed', { ...planProps, mode: dlMode, parts, is_resume: !!ctx.isResume, target_models: ctx.lipsyncOnly ? null : targetModels(ctx.targets, ctx.ttsModel) });
+    for (const parts of dlByInput.values()) track('download_failed', { ...planProps, mode: dlMode, parts, is_resume: !!ctx.isResume, target_models: ctx.lipsyncOnly ? null : targetModels(ctx.targets, ctx.ttsModel, ctx.ttsModels) });
   }
 
   if (!ctx.lipsyncOnly) { // lipsync-only runs report via lipsync_only_completed below, not dubbing_completed
@@ -627,7 +664,7 @@ async function finishPool(allResults, perInput, ctx) {
       for (const r of uploadFails) {
         if (seen.has(r.inputId)) continue;
         seen.add(r.inputId);
-        track('upload_failed', { ...planProps, source: r.failSource ?? 'local', reason: r.failToken ?? 'upload_failed', code: r.failCode ?? null, is_resume: !!ctx.isResume, target_models: targetModels(ctx.targets, ctx.ttsModel) });
+        track('upload_failed', { ...planProps, source: r.failSource ?? 'local', reason: r.failToken ?? 'upload_failed', code: r.failCode ?? null, is_resume: !!ctx.isResume, target_models: targetModels(ctx.targets, ctx.ttsModel, ctx.ttsModels) });
       }
     }
     // dubbing_completed covers only work that reached the server (a project was created). Upload-phase
@@ -653,7 +690,7 @@ async function finishPool(allResults, perInput, ctx) {
         had_lipsync: allResults.some((r) => r.lipsync),
         duration_sec: totalDurationSec(perInput),
         source_lang: ctx.source, target_lang: (ctx.targets || []).length ? ctx.targets : null,
-        target_models: targetModels(ctx.targets, ctx.ttsModel),
+        target_models: targetModels(ctx.targets, ctx.ttsModel, ctx.ttsModels),
         is_resume: !!ctx.isResume, recovered: !!ctx.isResume && ctx.resumedFrom === 'quota' && delivered > 0,
       });
     }
@@ -674,7 +711,8 @@ async function finishPool(allResults, perInput, ctx) {
 // New run: schedule all inputs as a single pool. Per-input split/upload happens once (secures mediaSeq) → reused per language.
 async function runPool(args) {
   if (args.noSave && args.lipsync) throw new UsageError('--no-save cannot be combined with --lipsync (the lip-synced video must be downloaded).');
-  if (args.lipsync && !supportsLipsync(args.ttsModel)) throw new UsageError(`Lip-sync for ${args.ttsModel} is still in preparation, so it cannot be combined with --lipsync yet. Drop --tts-model (the default model supports lip-sync) or choose another model, or drop --lipsync.`);
+  const noLipsyncModel = [args.ttsModel, ...Object.values(args.ttsModels ?? {})].find((m) => m && !supportsLipsync(m));
+  if (args.lipsync && noLipsyncModel) throw new UsageError(`Lip-sync for ${noLipsyncModel} is still in preparation, so it cannot be combined with --lipsync yet. Drop --tts-model (the default model supports lip-sync) or choose another model, or drop --lipsync.`);
   await ensureKey();
   const wantedTargets = String(args.target).split(',').map((t) => t.trim()).filter(Boolean); // --target en,ja,ko
   if (!wantedTargets.length) throw new UsageError('No target language specified (--target en,ja,...)');
@@ -686,23 +724,40 @@ async function runPool(args) {
     if (audio.length && audio.length === inputs.length) { console.error('Lip-sync requires video input.'); throw new ExitCode(1); }
     for (const a of audio) notify(`Skipped (lip-sync requires video): ${labelOf(a)}`);
     inputs = inputs.filter((i) => !isAudioInput(i));
-    notify('Lip-sync requested — dubbing first, then lip-sync generation (this takes considerably longer than dubbing alone).');
   }
   const multiInput = inputs.length > 1;
   const file = resumePath({ out: args.out, inputs, multiInput });
   guardExistingState(file); // before validate/space/upload — never silently restart (and re-bill) an interrupted run
   const ttsModel = args.ttsModel;
-  const { targets, source, modelless } = await validateLanguages(wantedTargets, args.source, { ttsModel, explicit: args.ttsModelExplicit }); // typo-fail before asking anything
+  const { targets, source, modelless, overrides: ttsModels, entries: langEntries } = await validateLanguages(wantedTargets, args.source, { ttsModel, overrides: args.ttsModels, explicit: args.ttsModelExplicit }); // typo-fail before asking anything
   const spaceSeq = await ensureSpace(args); // ask before any download/upload work (cheap to re-run with --space)
   // Voice-model gates — before any upload, so a stop here costs nothing. Both are "stop and ask" pauses (exit 0).
   const tier = await spaceTier(spaceSeq);
-  if (!modelAllowedOnTier(ttsModel, tier)) {
-    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel), is_resume: false });
+  const freePlan = tier === 'free'; // fetched once per run; threaded through ctx/pool
+  // Lip-sync is a paid-plan feature (server PlanFeatureType.LIP_SYNC denies free) — stop before any upload,
+  // and before any model question (a model picked now would only meet this stop on the re-run).
+  if (args.lipsync && freePlan) {
+    track('lipsync_plan_blocked', { ...await spacePlanProps(spaceSeq), mode: 'dub_lipsync' });
+    console.log(messages.freeLipsync({ lipsyncOnly: false })); throw new ExitCode(0);
+  }
+  if (ttsModel && !modelAllowedOnTier(ttsModel, tier)) { // the run-wide model
+    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: false });
     console.log(modelPlanMessage(ttsModel, tier)); throw new ExitCode(0);
   }
-  if (modelless.length) { console.log(modelSelectMessage(modelless, tier, !!args.lipsync)); throw new ExitCode(0); }
-  const freePlan = tier === 'free'; // fetched once per run; threaded through ctx/pool
-  const ctx = { spaceSeq, source, targets, out: args.out, multiInput, file, prevDone: {}, lipsync: !!args.lipsync, freePlan, ttsModel };
+  // A <lang>=<model> choice the plan doesn't allow is asked again for that language, together with the
+  // languages the default model can't dub — the generic [model-plan] options may not fit that language.
+  const blocked = Object.fromEntries(Object.entries(ttsModels).filter(([, m]) => !modelAllowedOnTier(m, tier)));
+  if (Object.keys(blocked).length) {
+    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: false });
+  }
+  if (Object.keys(blocked).length && !langEntries.length) { console.log(modelPlanMessage(Object.values(blocked)[0], tier)); throw new ExitCode(0); } // no language list to ask from
+  const ask = [...langEntries.filter((e) => blocked[e.token]), ...modelless];
+  if (ask.length) {
+    if (modelless.length) track('model_select_needed', { ...await spacePlanProps(spaceSeq), target_models: targetModels(modelless.map((e) => e.token), null) });
+    console.log(modelSelectMessage(ask, tier, !!args.lipsync, { ttsModel, overrides: ttsModels, blocked })); throw new ExitCode(0);
+  }
+  if (args.lipsync) notify('Lip-sync requested — dubbing first, then lip-sync generation (this takes considerably longer than dubbing alone).');
+  const ctx = { spaceSeq, source, targets, out: args.out, multiInput, file, prevDone: {}, lipsync: !!args.lipsync, freePlan, ttsModel, ttsModels };
   if (freePlan) notify('Free plan — results stay in the Perso workspace (downloading them needs a paid plan).');
 
   // Per-input split/upload → tag every part with inputId into a single pool.
@@ -715,7 +770,7 @@ async function runPool(args) {
     let chunks;
     try {
       chunks = freePlan
-        ? await freeChunks(inp, spaceSeq, { tag, allowPreview: args.allowPreview, lipsync: !!args.lipsync, log, notify })
+        ? await freeChunks(inp, spaceSeq, { tag, allowPreview: args.allowPreview, log, notify })
         : (await resolveChunks(inp, spaceSeq, { log, notify, allowSplit: args.allowSplit })).chunks;
     } catch (e) {
       // Both pauses stop before anything is billed → discard partial state so the confirmed re-run isn't blocked by the resume guard.
@@ -731,7 +786,7 @@ async function runPool(args) {
         track('split_confirm_needed', splitConfirmProps(e.details));
         pause(splitConfirmMessage(e.details, tag));
       }
-      if (isAuthError(e)) { track('error', { error_class: 'auth', code: errorCode(e), mode: dubMode(args), target_models: targetModels(targets, ttsModel) }); console.log(`\n${friendlyError(e)}`); return; } // key issues abort everything
+      if (isAuthError(e)) { track('error', { error_class: 'auth', code: errorCode(e), mode: dubMode(args), target_models: targetModels(targets, ttsModel, ttsModels) }); console.log(`\n${friendlyError(e)}`); return; } // key issues abort everything
       if (e?.name === 'UnsupportedMediaError') { notify(skipMsg(labelOf(inp), e)); continue; } // unsupported → skip
       console.log(`${tag} — split/upload failed: ${friendlyError(e)}`); continue;
     }
@@ -745,18 +800,18 @@ async function runPool(args) {
   }
   if (!pool.length) { notify('No inputs to process.'); return; }
 
-  if (args.lipsync && !args.force) await creditPreflight(perInput, spaceSeq, targets, ttsModel);
+  if (args.lipsync && !args.force) await creditPreflight(perInput, spaceSeq, targets, ttsModel, ttsModels);
 
   const inputDurs = inputDurationsSec(perInput).filter((d) => d != null);
   track('dub_submitted', {
     ...await spacePlanProps(spaceSeq), input_count: perInput.length, parts: pool.length, target_count: targets.length, has_lipsync: !!args.lipsync,
-    target_models: targetModels(targets, ttsModel), // language:model pairs, e.g. ["en:NIGHTINGALE", "ja:NIGHTINGALE"]
+    target_models: targetModels(targets, ttsModel, ttsModels), // language:model pairs, e.g. ["en:NIGHTINGALE", "en-GB:ORIOLE"]
     duration_sec: inputDurs.length ? inputDurs.reduce((a, b) => a + b, 0) : null,
     input_durations_sec: inputDurs.length ? inputDurs : null,
   });
   notify(`Translating${targets.length > 1 ? ` (${targets.join(', ')})` : ''}`);
   // Fill all inputs×parts×languages into one queue for concurrent processing. Submit as many as there are empty slots and add more every 5 minutes.
-  const sched = await runSchedule(pool, spaceSeq, { source, targets, ttsModel, lipsync: !!args.lipsync, statusEvery: statusIntervalMs(totalDurationSec(perInput)) }, { log, notify, onResult: saver.onResult, onSubmit: saver.onSubmit });
+  const sched = await runSchedule(pool, spaceSeq, { source, targets, ttsModel, ttsModels, lipsync: !!args.lipsync, statusEvery: statusIntervalMs(totalDurationSec(perInput)) }, { log, notify, onResult: saver.onResult, onSubmit: saver.onSubmit });
 
   await finishPool([...sched.results.values()], perInput, { ...ctx, sched });
 }
@@ -765,8 +820,7 @@ async function runPool(args) {
 // half-way strands the user mid-chain — warn before submitting anything when the estimate clearly exceeds
 // the remaining credits. Durations aren't always known locally (no probe available, external URL) — then
 // the gate is skipped and the server's own billing check decides.
-async function creditPreflight(perInput, spaceSeq, targets, ttsModel) {
-  const targetCount = targets.length;
+async function creditPreflight(perInput, spaceSeq, targets, ttsModel, ttsModels = {}) {
   const plan = await getPlanStatus(spaceSeq);
   const remaining = plan?.remainingQuota;
   if (remaining == null || typeof remaining !== 'number') return;
@@ -784,18 +838,21 @@ async function creditPreflight(perInput, spaceSeq, targets, ttsModel) {
       if (ms == null || ms <= 0) return; // unknown duration → no estimate possible
       inputMs += ms;
     }
-    const rate = dubRate(ttsModel);
-    let mult = 1;
-    let dubMult = 1;
+    let uhd = false;
     if (uhdBilled) {
       const src = pin.inp?.localPath ?? pin.chunks.find((c) => c.path)?.path;
       const { width = 0, height = 0 } = src ? await probe(src).catch(() => ({})) : {};
-      if (Math.max(width, height) >= 3840) { mult = UHD_CREDIT_MULT; dubMult = rate.k4 ? UHD_CREDIT_MULT : 1; anyUhd = true; } // resolution unknown → assume non-4K (estimate only; the server bills authoritatively)
+      if (Math.max(width, height) >= 3840) { uhd = true; anyUhd = true; } // resolution unknown → assume non-4K (estimate only; the server bills authoritatively)
     }
-    needed += Math.ceil(Math.ceil(inputMs / 1000) * (rate.perSec * dubMult + CREDIT_RATE_LIPSYNC * mult) * targetCount);
+    for (const t of targets) { // each target may use its own model (--tts-model <lang>=<model>)
+      const rate = dubRate(modelFor(ttsModel, ttsModels, t));
+      const mult = uhd ? UHD_CREDIT_MULT : 1;
+      const dubMult = uhd && rate.k4 ? UHD_CREDIT_MULT : 1;
+      needed += Math.ceil(Math.ceil(inputMs / 1000) * (rate.perSec * dubMult + CREDIT_RATE_LIPSYNC * mult));
+    }
   }
   if (!needed || remaining >= needed) return;
-  track('credit_check_blocked', { credits_needed: needed, credits_remaining: remaining, target_models: targetModels(targets, ttsModel), ...await spacePlanProps(spaceSeq) });
+  track('credit_check_blocked', { credits_needed: needed, credits_remaining: remaining, target_models: targetModels(targets, ttsModel, ttsModels), ...await spacePlanProps(spaceSeq) });
   console.log(`[credit-check] Estimated credits for dubbing + lip-sync: ~${needed}${anyUhd ? ` (includes the ×${UHD_CREDIT_MULT} 4K surcharge)` : ''}. Credits left: ${remaining}.`);
   console.log('[credit-check] The run would stop part-way. Ask the user to top up first, or approve continuing anyway — then re-run the same command with --force (whatever completes is kept; the rest resumes later):');
   console.log(`  → ${withUtm(SUBSCRIPTION_URL)}`);
@@ -815,14 +872,16 @@ async function runResume(file) {
   const lipsync = !!m.lipsync;
   // ttsModel null = the server default; a state file from before --tts-model (no key at all) ran on ORIOLE.
   const ttsModel = m.opts && 'ttsModel' in m.opts ? normalizeTtsModel(m.opts.ttsModel) : 'ORIOLE';
+  const ttsModels = Object.fromEntries(Object.entries(m.opts?.ttsModels ?? {}).map(([t, x]) => [t, normalizeTtsModel(x)]).filter(([, x]) => x));
   const tier = await spaceTier(m.spaceSeq); // re-checked here: the plan may have changed since the interrupted run
-  if (!modelAllowedOnTier(ttsModel, tier)) { // state kept: parts may already be paid
-    track('model_plan_blocked', { ...await spacePlanProps(m.spaceSeq), target_models: targetModels(targets, ttsModel), is_resume: true });
-    console.log(modelPlanMessage(ttsModel, tier)); console.log(`[resume-state] ${file}`); throw new ExitCode(0);
+  const planBlocked = modelsInUse(ttsModel, ttsModels, targets).find((x) => !modelAllowedOnTier(x, tier));
+  if (planBlocked) { // state kept: parts may already be paid
+    track('model_plan_blocked', { ...await spacePlanProps(m.spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: true });
+    console.log(modelPlanMessage(planBlocked, tier)); console.log(`[resume-state] ${file}`); throw new ExitCode(0);
   }
   const freePlan = tier === 'free';
-  const ctx = { spaceSeq: m.spaceSeq, source: m.opts?.source ?? 'auto', targets, out: m.out, multiInput, file, prevDone: m.done ?? {}, lipsync, isResume: true, resumedFrom: m.stop_reason ?? 'manual', freePlan, ttsModel };
-  track('resume_started', { mode: 'resume', resumed_from: m.stop_reason ?? 'manual', target_models: targetModels(targets, ttsModel) });
+  const ctx = { spaceSeq: m.spaceSeq, source: m.opts?.source ?? 'auto', targets, out: m.out, multiInput, file, prevDone: m.done ?? {}, lipsync, isResume: true, resumedFrom: m.stop_reason ?? 'manual', freePlan, ttsModel, ttsModels };
+  track('resume_started', { mode: 'resume', resumed_from: m.stop_reason ?? 'manual', target_models: targetModels(targets, ttsModel, ttsModels) });
   const outDir = await makeTempDir('dubbing-resume-');
   const matCache = new Map(); // `${inputId}|${index}` → re-cut path (once per part, shared across languages)
   const serverState = async (seq) => { try { return (await getStatus(seq, m.spaceSeq)).state; } catch { return null; } }; // unknown → treat as still running
@@ -996,7 +1055,7 @@ async function runResume(file) {
 
   if (pool.length) notify('Translating (resume)');
   const sched = pool.length
-    ? await runSchedule(pool, m.spaceSeq, { source: m.opts?.source ?? 'auto', targets, ttsModel, done: skip, lipsync, statusEvery: statusIntervalMs(totalDurationSec(perInput)) }, { log, notify, onResult: saver.onResult, onSubmit: saver.onSubmit })
+    ? await runSchedule(pool, m.spaceSeq, { source: m.opts?.source ?? 'auto', targets, ttsModel, ttsModels, done: skip, lipsync, statusEvery: statusIntervalMs(totalDurationSec(perInput)) }, { log, notify, onResult: saver.onResult, onSubmit: saver.onSubmit })
     : { results: new Map(), stopped: false, pendingLeft: [] };
 
   await finishPool([...downloaded, ...sched.results.values()], perInput, { ...ctx, sched });
@@ -1047,10 +1106,13 @@ async function runLipsyncOnly(args) {
       if (model && !supportsLipsync(model)) lipsyncUnavailable(model, [p.seq]);
     }
   }
-  const freePlan = await isFreePlan(spaceSeq); // free: the lip-synced video can only be watched on Perso
-  const ctx = { spaceSeq, source: 'auto', targets: [target], out: args.out, multiInput: false, file, prevDone: {}, lipsync: true, lipsyncOnly: true, freePlan };
+  // Lip-sync is a paid-plan feature (server PlanFeatureType.LIP_SYNC denies free) — stop before any request.
+  if (await isFreePlan(spaceSeq)) {
+    track('lipsync_plan_blocked', { ...await spacePlanProps(spaceSeq), mode: 'lipsync_only' });
+    console.log(messages.freeLipsync({ lipsyncOnly: true })); throw new ExitCode(0);
+  }
+  const ctx = { spaceSeq, source: 'auto', targets: [target], out: args.out, multiInput: false, file, prevDone: {}, lipsync: true, lipsyncOnly: true, freePlan: false };
   track('lipsync_only_started', { ...await spacePlanProps(spaceSeq), input_count: 1, parts: parts.length, duration_sec: lsMs > 0 ? Math.round(lsMs / 1000) : null });
-  if (freePlan) notify('Free plan — the lip-synced result stays in the Perso workspace (downloading it needs a paid plan).');
 
   const chunks = parts.map((p, i) => ({
     index: i, source: 'local',
@@ -1082,7 +1144,7 @@ async function runLipsyncOnly(args) {
 // ── audio separation (--separate) ─────────────────────────
 // Voice/background separation — no languages involved. Chunks are processed sequentially (one queue slot),
 // long/large sources reuse the same auto-split, and per-track pieces are merged back like dubbed parts.
-// Billing ≈ 0.5 credit per second (server authoritative). Interrupted runs are not resumable yet (re-run re-bills).
+// Billing ≈ 0.05 credit per second (server authoritative). Interrupted runs are not resumable yet (re-run re-bills).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SEPARATION_TRACKS = ['voice', 'background', 'sub_background'];
 
@@ -1429,7 +1491,7 @@ async function main() {
         target_count: argTargets(args).length || null,
         has_lipsync: !!(args.lipsync || args.lipsyncOnly),
         source_lang: args.source,
-        target_models: dubsNow(args) ? targetModels(argTargets(args), args.ttsModel) : null,
+        target_models: dubsNow(args) ? targetModels(argTargets(args), args.ttsModel, args.ttsModels) : null,
       });
     }
     if (args.ttsModelExplicit && !dubsNow(args)) {
@@ -1454,7 +1516,7 @@ async function main() {
   } catch (e) {
     if (e?.name === 'ExitCode') exitCode = e.code; // message already printed at the throw site
     else if (e?.name === 'UsageError') { console.error(`${e.message}\n${USAGE}`); exitCode = 1; }
-    else { track('error', { error_class: errorClass(e), code: errorCode(e), mode: dubMode(args), target_models: dubsNow(args) ? targetModels(argTargets(args), args.ttsModel) : null }); console.error(friendlyError(e)); exitCode = 1; }
+    else { track('error', { error_class: errorClass(e), code: errorCode(e), mode: dubMode(args), target_models: dubsNow(args) ? targetModels(argTargets(args), args.ttsModel, args?.ttsModels) : null }); console.error(friendlyError(e)); exitCode = 1; }
   } finally {
     await cleanupTempDirs(); // bulk-clean the cut/schedule/merge/download temp folders
   }

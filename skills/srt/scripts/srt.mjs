@@ -211,7 +211,7 @@ async function ensureMedia(pin, spaceSeq, saver, { forceReupload = false } = {})
   if (pin.uploadError) throw pin.uploadError;
   if (pin.mediaSeq != null && !forceReupload) return;
   const prepared = await materialize(pin);
-  const { seq, kind, durationSec, originalName } = await upload(prepared, spaceSeq);
+  const { seq, kind, durationSec, originalName } = await upload(prepared, spaceSeq, { sttMode: true }); // STT length limit (2 h on paid plans), not the dubbing one
   pin.mediaSeq = seq;
   pin.kind = kind;
   // A URL input has no name of its own until the import resolves the platform title.
