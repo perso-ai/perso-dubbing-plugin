@@ -49,11 +49,12 @@ Collect the input (local path or URL — re-ask if missing) and run **in the bac
 
 **Don't save (server-only)** — when the user wants the video dubbed but **not** saved as a local file, add `--no-save`: the worker leaves the result in the user's Perso workspace and skips the download, printing `Kept on server, not saved: … → project <seq>` (the `[project-ref]` line is still emitted, so the dub can be lip-synced or retrieved later). **Single/unsplit videos only** — a split video's merged file needs a local download, so it is saved normally and the worker says so. Cannot be combined with `--lipsync` (the lip-synced video must be downloaded).
 
-**Free plan (results stay on Perso)** — a Free workspace can dub, lip-sync and separate normally, but the server refuses **every** download, so the worker never saves a file there. It prints `Free plan — <name>: … ready on Perso → <url> (downloads need a paid plan)` — relay that link as **the delivered result**: the run is **complete**, nothing failed and there is nothing to resume. If the user wants actual files, that needs a paid plan — offer the upgrade path (see **Plan upgrade & credits**), never a re-run.
+**Free plan (results stay on Perso)** — a Free workspace can dub and separate normally (lip-sync needs a paid plan, see below), but the server refuses **every** download, so the worker never saves a file there. It prints `Free plan — <name>: … ready on Perso → <url> (downloads need a paid plan)` — relay that link as **the delivered result**: the run is **complete**, nothing failed and there is nothing to resume. If the user wants actual files, that needs a paid plan — offer the upgrade path (see **Plan upgrade & credits**), never a re-run.
 
-**Free plan `[free-limit]` pauses** — two of them, both before anything is billed:
+**Free plan `[free-limit]` pauses** — three of them, all before anything is billed:
 
-- **30-second preview.** A dub/lip-sync input longer than 30 s stops with `[free-limit]` lines: on Free only the **first 30 seconds** would be dubbed, the rest left out. Relay the question, and on a yes re-run the **same command with `--allow-preview`** (the worker trims the first 30 s locally and submits only that). A platform link imported by Perso can't be trimmed — there the answer is a local file, a shorter clip, or an upgrade.
+- **Lip-sync needs a paid plan.** `--lipsync` or `--lipsync-only` on a Free space stops with `[free-limit]` lines before any upload. Ask the user one question: **dub without lip-sync** (re-run the same command without `--lipsync`) **or upgrade first** (see **Plan upgrade & credits**, `--reason lipsync_plan`) and re-run the same command after payment. For `--lipsync-only` the only path is the upgrade.
+- **30-second preview.** A dub input longer than 30 s stops with `[free-limit]` lines: on Free only the **first 30 seconds** would be dubbed, the rest left out. Relay the question, and on a yes re-run the **same command with `--allow-preview`** (the worker trims the first 30 s locally and submits only that). A platform link imported by Perso can't be trimmed — there the answer is a local file, a shorter clip, or an upgrade.
 - **Over the plan limit.** Media past the plan's length/size limit gets **no** split offer on Free (`--allow-split` does not apply): the `[free-limit]` lines say a shorter file or an upgrade is the only way. Relay them and stop.
 
 While it runs (for explaining the wait):
@@ -64,32 +65,35 @@ While it runs (for explaining the wait):
 
 ## Voice model (only when the user asks)
 
-`--tts-model <linnet_4|linnet_3|oriole|wren|finch|nightingale>` picks the TTS voice model for the whole run (every `--target`). Omitted → no model is sent and the server applies its default (currently `linnet_4`, or `oriole` for a language without it). Legacy names still work (`dodo`/`eleven_v3` → `linnet_3`, `eleven_v2` → `wren`, `audio_engine_v3` → `oriole`). Follow the Core rule: never offer this unless the user asks about voice models or the worker prints a model line.
+`--tts-model <linnet_4|linnet_4_lite|linnet_3|oriole|wren|finch|nightingale>` picks the TTS voice model for the whole run (every `--target`). A model for one language only is written `<lang>=<model>` (comma-separated, e.g. `--tts-model en-GB=oriole`, or `--tts-model nightingale,en-GB=oriole` for a run-wide model plus an exception); the other targets keep the run-wide model or the default. Omitted → no model is sent and the server applies its default model. A target language the default model can't dub is never left to the server's fallback: the worker stops with `[model-select]` so the user picks that language's model. Legacy names still work (`dodo`/`eleven_v3` → `linnet_3`, `eleven_v2` → `wren`, `audio_engine_v3` → `oriole`). Follow the Core rule: never offer this unless the user asks about voice models or the worker prints a model line.
 
-When the user asks, explain with these facts only (don't describe voice character or quality — there is no source for it):
+When the user asks, explain with these facts only (don't describe voice character or quality beyond what is written here — there is no other source for it):
 
 | Model | Plan | Credits (dubbing) | Lip-sync | Languages |
 |---|---|---|---|---|
-| `linnet_4` (server default) | any | ≈ ×1/s (4K ×3 on pro/business/enterprise) | yes | most languages |
+| `linnet_4` | any | ≈ ×1/s (4K ×3 on pro/business/enterprise) | yes | most languages |
+| `linnet_4_lite` | **Starter or higher** | **0.24/s** (4K ×3 on pro+); after edits, one regeneration is free, later ones bill again | yes | same as `linnet_4` |
 | `oriole` | any | ≈ ×1/s (4K ×3 on pro+) | yes | most languages (the default where `linnet_4` is missing) |
 | `linnet_3` | any | ≈ ×1/s (4K ×3 on pro+) | yes | fewer languages |
 | `wren` | any | ≈ ×1/s (4K ×3 on pro+) | yes | fewer languages |
 | `finch` | **Pro or higher** | **0.2/s** (4K ×3 on pro+) | yes | most languages |
-| `nightingale` | **Pro or higher** | **3/s during the launch event** (regular 6/s; no 4K surcharge) | **not yet** (in preparation) | some languages are Nightingale-only |
+| `nightingale` | **Starter or higher** | **6/s** (no 4K surcharge) | yes | some languages are Nightingale-only |
 
 Server billing is authoritative.
 
-**The user names a model** ("use Nightingale", "나이팅게일로 해줘") → no table, no question: tell them the price in one line (Nightingale: 3 credits per second during the launch event, regular 6; Finch: 0.2 credits per second) and start the run with `--tts-model <name>` right away. The worker checks the plan and the languages before uploading — if one doesn't fit it stops with `[model-plan]` / `[model-select]` / an unsupported-language error, and you relay that instead.
+**`linnet_4` vs `linnet_4_lite`** — the voice is the same; only the translation step differs slightly. `linnet_4` fits the translation to the length of the original speech; `linnet_4_lite` keeps closer to the meaning, so a translated line can now and then run a little longer than the original speech. Otherwise there is little difference, and `linnet_4_lite` costs much less (0.24 vs 1 credit per second). Explain it this way when the user asks how the two differ.
+
+**The user names a model** ("use Nightingale", "나이팅게일로 해줘") → no table, no question: tell them the price in one line (Nightingale: 6 credits per second; Linnet 4 Lite: 0.24 credits per second; Finch: 0.2 credits per second) and start the run with `--tts-model <name>` right away. The worker checks the plan and the languages before uploading — if one doesn't fit it stops with `[model-plan]` / `[model-select]` / an unsupported-language error, and you relay that instead.
  For which models a given language supports, run `node scripts/languages.mjs` (each line lists its `models`). Once the user picks, add `--tts-model <name>` and keep it on every re-run of that job (`--allow-split`, `--allow-preview`, `--force`).
 
-- **`[model-plan]`** — the chosen model isn't available on this space's plan (Nightingale and Finch need Pro or higher). Nothing was uploaded or billed. Ask the user one question: **switch to another voice model** (the lines list the ones this plan allows) **or dub without choosing a model** (the server default). Re-run the same command with `--tts-model <model>`, or without `--tts-model`. If the user asks to upgrade instead, see **Plan upgrade & credits** and re-run the same command after payment.
-- **`[model-select]`** — the server's default model can't dub a requested language; the lines list the models that can (and whether this plan allows them). Nothing was uploaded or billed. Ask the user which to use and re-run the same command with `--tts-model <model>`; never pick a pricier model for them.
+- **`[model-plan]`** — the chosen model isn't available on this space's plan (Nightingale and Linnet 4 Lite need Starter or higher, Finch needs Pro or higher). Nothing was uploaded or billed. Ask the user one question: **switch to another voice model** (the lines list the ones this plan allows) **or dub without choosing a model** (the server default). Re-run the same command with `--tts-model <model>`, or without `--tts-model`. If the user asks to upgrade instead, see **Plan upgrade & credits** and re-run the same command after payment.
+- **`[model-select]`** — a target language can't use the default voice model, so a model has to be chosen for it; the lines list, per such language, the models it can use on this plan (with price) and those that need a higher plan. Nothing was uploaded or billed. Show the user those options for each listed language and ask which to use — never pick for them. The choice applies to **that language only**: re-run the same command with the `--tts-model` value the last `[model-select]` line shows, filling in `<lang>=<model>` (the other languages keep their model). Keep that `--tts-model` value on every later re-run of the job.
 - `--tts-model` applies to new dubbing only: it can't be combined with `--separate` or `--lipsync-only`, and `--resume` keeps the model the run started with.
 - If the server still refuses a submission, the worker stops without retrying and prints the server's code and message (`Could not dub: … rejected by the server (<code>): …`) plus a hint — relay them.
 
 ## Lip-sync
 
-Lip-sync (mouth matched to the dubbed audio) runs **after** dubbing, on the finished dubbing project. Video only — audio inputs are rejected. It is a long job: **run in the background and tell the user up-front it takes considerably longer than dubbing.** Credits (server billing is authoritative): dubbing ≈ seconds ×1 · lip-sync ≈ ×2 · both ≈ ×3 — dubbing now + lip-sync later costs the same as both at once. **Exception: lip-sync for `nightingale` is still in preparation** (the worker refuses `--lipsync` with it, and `--lipsync-only` on a Nightingale dub) — until it ships, lip-sync needs a dub made with another model, which bills the dubbing again. **4K+ sources: every rate ×3 on pro/business/enterprise plans** (e.g. a 1-min 4K dub+lip-sync ≈ 60×3×3 = 540) — mention this when the video is 4K.
+Lip-sync (mouth matched to the dubbed audio) runs **after** dubbing, on the finished dubbing project. Video only — audio inputs are rejected. It is a long job: **run in the background and tell the user up-front it takes considerably longer than dubbing.** Credits (server billing is authoritative): dubbing ≈ seconds ×1 · lip-sync ≈ ×2 · both ≈ ×3 — dubbing now + lip-sync later costs the same as both at once. Lip-sync works on dubs from every voice model, Nightingale included. **Lip-sync needs a paid plan** (Starter or higher); on Free the worker stops with `[free-limit]` before anything is uploaded. **4K+ sources: every rate ×3 on pro/business/enterprise plans** (e.g. a 1-min 4K dub+lip-sync ≈ 60×3×3 = 540) — mention this when the video is 4K.
 
 Pick the flow by what exists:
 
@@ -103,7 +107,6 @@ Pick the flow by what exists:
 Rules:
 
 - **Repeating lip-sync on the same project bills again** (no server-side dedup). If this session already lip-synced it, point at the existing file and re-run only on explicit confirmation.
-- **Lip-sync for Nightingale dubs is not available yet (in preparation).** `--lipsync-only` checks which voice model made the dub (from the `[project-ref]`, or by asking the server for a bare project number) and stops with `[lipsync-unavailable]` lines before any request — nothing is billed. Relay it as "not available yet", never as a permanent limitation: lip-sync for Nightingale dubs is still being prepared. If the user wants a lip-synced video now, the way is to dub the original again with the default voice model plus lip-sync (`--lipsync`, no `--tts-model`), which bills the dubbing again — offer it, and run it only on the user's explicit OK. If the user wants lip-sync, don't suggest Nightingale for the new dub.
 - **If lip-sync fails, the worker saves the dubbed video instead** and says so in the final report — relay that clearly; the dubbing credits are not wasted.
 - Credits running out between dubbing and lip-sync: the dubbed videos are saved and continuing finishes only the lip-sync — relay the top-up URL, and continue via the `[resume-state]` path once paid (see **Interruption & resume**).
 
@@ -120,7 +123,7 @@ To assign a **new speaker** to one or more sentences of an already-dubbed projec
 
 **A pause is not a failure.** A `[sentence-select]` line means the worker couldn't pin down a single target (nothing was given, nothing matched, or more than one sentence matched) — it exits cleanly to ask you something, not because it failed. The numbered list under it (index, time label, text) is safe to relay to the user as-is. Right after that list, a `[sentence-ref]` line prints a JSON map of the same numbers to the worker's internal sentence numbers — that line is **your own lookup only**: never show it or read it aloud. Once the user picks a number, look it up in that map and re-run the same command with `--sentence` set to that value. A `[speaker-resolve]` block alongside it means some targets already resolved but **nothing was written yet** — it has its own numbered list and its own `[sentence-ref]` line; the re-run's `--sentence` list must include both those already-resolved values and the newly chosen one(s), or the resolved ones would be dropped. When a run prints more than one `[sentence-select]` group (several ambiguous targets at once), each group has its own list and its own `[sentence-ref]` right after it — the numbering restarts per group, so don't mix a number from one group with the ref line of another. A `[speaker-confirm]` line (more than 10 targets at once) works the same way — a numbered list, then its `[sentence-ref]` — and needs a plain yes/no before writing.
 
-Relay `[progress]` lines as the worker reads the script, and `[speaker-added]` lines as each new speaker is created. On `[script-unavailable]`, relay the printed status (still generating / failed / try again) rather than treating it as an error — the project itself is fine, its script just isn't readable yet.
+Relay `[progress]` lines as the worker reads the script, and `[speaker-added]` lines as each new speaker is created. On `[edit-expired]`, relay the lines as they are: projects can be edited for 3 months after they are created, so no edit of any kind (speakers, script, …) can be applied to this one any more; lip-sync (`--lipsync-only`) and exporting the result still work. Nothing was written. Offer a new dub of the original only if the user asks how to edit it (it bills as a new dub). On `[script-unavailable]`, relay the printed status (still generating / failed / try again) rather than treating it as an error — the project itself is fine, its script just isn't readable yet.
 
 Pass `--host` silently, same as the other commands. If the user wants the project link, build it from whatever project reference they originally gave you — don't invent one.
 
@@ -131,7 +134,7 @@ To split voice from background sound (no dubbing involved), run **in the backgro
 `node scripts/dubbing.mjs --separate "<file|URL|folder>" [--space "space name"] [--out folder]`
 
 - Outputs per input, next to the source (`--out` is a folder here): `<name>.voice.wav` · `<name>.background.wav` · `<name>.sub_background.wav`.
-- Credits ≈ seconds ×0.5. No language options; cannot combine with lip-sync flags.
+- Credits ≈ seconds ×0.05. No language options; cannot combine with lip-sync flags.
 - Auto-split/merge, key gate, `[space-select]` and `[progress]` rules apply unchanged.
 - **Resume** — separation saves the same `*.dubresume.json` state with a per-part checkpoint, so an interrupted run (credits, crash, killed shell) continues **without re-submitting already-paid parts**. It uses the same `[resume-state]` handling as dubbing (see **Interruption & resume**); re-running the original command is blocked (`[resume-check]`).
 
@@ -163,9 +166,9 @@ It routes by the current plan tier — ask only the question for that branch, th
   `node scripts/billing.mjs link --credits --quantity <n>`
 - **enterprise → no self-serve.** Tell the user to contact their workspace administrator.
 
-**Recommending on a credit-out stop**: estimate the remaining work's credits (dubbing ≈ ×1/s — ×0.2/s with `finch` · ×3/s with `nightingale` during the launch event (regular ×6), no 4K surcharge · lip-sync ≈ ×2 · separation ≈ ×0.5, and ×3 for 4K on pro+), pass it as `--shortfall`, and relay the tool's recommendation. If even the top self-serve plan or a reasonable credit quantity can't cover it, point the user to their administrator (Enterprise) instead.
+**Recommending on a credit-out stop**: estimate the remaining work's credits (dubbing ≈ ×1/s — ×0.24/s with `linnet_4_lite` · ×0.2/s with `finch` · ×6/s with `nightingale`, no 4K surcharge · lip-sync ≈ ×2 · separation ≈ ×0.05, and ×3 for 4K on pro+), pass it as `--shortfall`, and relay the tool's recommendation. If even the top self-serve plan or a reasonable credit quantity can't cover it, point the user to their administrator (Enterprise) instead.
 
-Add `--reason` to every `billing.mjs link` command — what led to this purchase offer (telemetry only, never shown to the user): `model_plan` after a `[model-plan]` stop (a voice model the plan doesn't include), `quota_exceeded` after an out-of-credits stop, `credit_check` after a `[credit-check]` stop, `user_request` when the user asked to upgrade or buy credits on their own.
+Add `--reason` to every `billing.mjs link` command — what led to this purchase offer (telemetry only, never shown to the user): `model_plan` after a `[model-plan]` stop (a voice model the plan doesn't include), `lipsync_plan` after a Free-plan lip-sync `[free-limit]` stop, `quota_exceeded` after an out-of-credits stop, `credit_check` after a `[credit-check]` stop, `user_request` when the user asked to upgrade or buy credits on their own.
 
 Hand the returned link to the user to complete payment in their browser; after they top up, continue the interrupted job via its `[resume-state]` path (no re-billing).
 

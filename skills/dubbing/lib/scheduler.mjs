@@ -9,6 +9,7 @@
 // re-submitted on failure (a repeat request bills again) — a failed lip-sync falls back to the dubbed video.
 import { basename, join } from 'node:path';
 import { makeTempDir } from './tmp.mjs';
+import { modelFor } from './tts_models.mjs';
 import { upload, requestTranslation, requestLipSync, getStatus, download, getQueueStatus, cancel, classifyUploadError } from './api_adapter.mjs';
 import { PersoApiError } from './http_client.mjs';
 import {
@@ -153,7 +154,7 @@ export async function runSchedule(chunks, spaceSeq, opts = {}, hooks = {}) {
               chunk.kind = chunk.kind ?? m.kind;
               if (!chunk.title && m.originalName) chunk.title = m.originalName; // URL input: name the project after the platform title, not the raw URL
             }
-            [pid] = await requestTranslation(spaceSeq, chunk.mediaSeq, { ...opts, target: chunk.target, title: chunk.title ?? opts.title, kind: chunk.kind });
+            [pid] = await requestTranslation(spaceSeq, chunk.mediaSeq, { ...opts, ttsModel: modelFor(opts.ttsModel, opts.ttsModels, chunk.target), target: chunk.target, title: chunk.title ?? opts.title, kind: chunk.kind });
           }
           if (pid == null) throw new Error('no projectId');
           submitted.set(pid, chunk);
@@ -189,7 +190,7 @@ export async function runSchedule(chunks, spaceSeq, opts = {}, hooks = {}) {
             log(`[Input ${chunk.inputId + 1}] segment ${chunk.index + 1}(${chunk.target}) lip-sync ${rejectionReason(e)} — falling back to the dubbed video`);
             await lipsyncFallback(chunk, rejectionReason(e));
             progressed = true;
-          } else if (!inUploadPhase(chunk) && code === 'VT40918' && opts.ttsModel === 'NIGHTINGALE') {
+          } else if (!inUploadPhase(chunk) && code === 'VT40918' && modelFor(opts.ttsModel, opts.ttsModels, chunk.target) === 'NIGHTINGALE') {
             // The server turns a NIGHTINGALE credit shortage into VT40918 (its RED-speed fallback is not allowed for
             // the model) instead of 402. Every other VT40918 cause (lip-sync, RED, SRT) is blocked before submit,
             // so handle it as the credit stop: finished work is kept and the rest resumes after a top-up.

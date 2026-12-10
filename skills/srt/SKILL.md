@@ -45,7 +45,9 @@ Extracted original SRT files are saved next to each source (or into `--out`), ke
 
 **Free plan (no local .srt)** — a Free workspace transcribes normally, but the server refuses **every** download, so nothing is saved locally. The worker prints `Free plan — <name>: subtitles ready on Perso → <link> (downloads need a paid plan)` and **no `[srt-original]` line**. With no file there is nothing to translate: **skip the Translate section entirely**, relay the link as the delivered result (the run is **complete** — nothing failed, nothing to resume), and mention that downloadable `.srt` files need a paid plan.
 
-**Credits** — each subtitle project consumes credits in proportion to the media length (one project per input). The server's billing is authoritative; don't quote exact prices.
+**Credits** — each subtitle project consumes about 0.05 credits per second of media (one project per input; 1 hour ≈ 180 credits). The server's billing is authoritative.
+
+**Length** — on a paid plan one file can be up to 2 hours long; on Free the plan's own limit applies. Longer media stops with a note to split it or upgrade — relay it.
 
 ## Translate (you do this part)
 

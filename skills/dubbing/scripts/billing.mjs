@@ -23,7 +23,7 @@ const USAGE = [
   '  node scripts/billing.mjs link --checkout --plan <tier> --period <monthly|yearly> [--currency usd|krw] [--space "<space name>"]',
   '  node scripts/billing.mjs link --billing  --plan <tier> [--space "<space name>"]',
   '  node scripts/billing.mjs link --credits  --quantity <n> [--space "<space name>"]',
-  '  link also takes --reason <model_plan|quota_exceeded|credit_check|user_request> — why the purchase is being offered (telemetry only)',
+  '  link also takes --reason <model_plan|lipsync_plan|quota_exceeded|credit_check|user_request> — why the purchase is being offered (telemetry only)',
   '',
   'options  detect the current plan, show the fitting purchase flow + choices, and (with --shortfall) a recommendation',
   'link     generate the Stripe payment link for the user\'s confirmed choice (hand it to the user; never pay for them)',
@@ -33,7 +33,7 @@ const HANDOFF = 'Give this link to the user to open in their browser and complet
 const CONTACT = 'Enterprise plans have no self-serve checkout — ask the user to contact their workspace administrator.';
 
 // Why the agent is offering a purchase (telemetry only): the worker stop that led here, or the user's own ask.
-const LINK_REASONS = ['model_plan', 'quota_exceeded', 'credit_check', 'user_request'];
+const LINK_REASONS = ['model_plan', 'lipsync_plan', 'quota_exceeded', 'credit_check', 'user_request'];
 let _reason = null; // set from --reason in main; rides on billing_link_created
 
 function parseArgs(argv) {
