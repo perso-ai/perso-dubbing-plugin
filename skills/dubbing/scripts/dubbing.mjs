@@ -159,7 +159,7 @@ function parseArgs(argv) {
 // overrides (<lang>=<model>) are re-keyed to the list's tokens; an entry for a language that isn't a target is an error.
 async function validateLanguages(targets, source, { ttsModel = null, overrides = {}, explicit = false } = {}) {
   const index = await getLanguageIndex();
-  if (!index.size) return { targets, source, modelless: [], overrides };
+  if (!index.size) return { targets, source, modelless: [], overrides, entries: [] };
   const reject = (field, token, hint) => {
     track('lang_invalid', { field });
     const options = languageOptions(index, token); // known code, unknown tag → that language's options
@@ -187,7 +187,7 @@ async function validateLanguages(targets, source, { ttsModel = null, overrides =
     throw new ExitCode(1);
   }
   const modelless = entries.filter((e) => !chosen(e) && !entrySupportsModel(e, DEFAULT_MODEL));
-  return { targets: entries.map((e) => e.token), source: src, modelless, overrides: keyed };
+  return { targets: entries.map((e) => e.token), source: src, modelless, overrides: keyed, entries };
 }
 
 // [model-plan]: the chosen model is not sold on this space's plan. Printed before any upload or billing.
@@ -204,22 +204,27 @@ function modelPlanMessage(model, tier) {
 
 // [model-select]: the default model (DEFAULT_MODEL) can't dub these targets — list the models each one can use on
 // this space and let the user pick per language. The pick applies to that language only (<lang>=<model>).
-function modelSelectMessage(entries, tier, lipsync, { ttsModel = null, overrides = {} } = {}) {
+// blocked: { token: model } — a <lang>=<model> choice this plan doesn't allow; that language is asked again.
+function modelSelectMessage(entries, tier, lipsync, { ttsModel = null, overrides = {}, blocked = {} } = {}) {
   const lines = [];
   const label = (m) => m.toLowerCase();
   for (const e of entries) {
     const opts = (e.models ?? []).map((m) => normalizeTtsModel(m)).filter(Boolean);
-    lines.push(`[model-select] "${e.token}" (${e.name}) can't use the default voice model, so a model has to be chosen for it.`);
+    if (blocked[e.token]) {
+      const m = blocked[e.token];
+      const keepDefault = entrySupportsModel(e, DEFAULT_MODEL) ? ` (or drop ${e.token}=${label(m)} to use the default voice model)` : '';
+      lines.push(`[model-select] ${label(m)} chosen for "${e.token}" (${e.name}) needs a ${MIN_PLAN[m] ?? 'higher'} plan or higher — this space is on ${tier}. Choose another model for it${keepDefault}.`);
+    } else lines.push(`[model-select] "${e.token}" (${e.name}) can't use the default voice model, so a model has to be chosen for it.`);
     if (!opts.length) { lines.push(`[model-select] No voice model can dub "${e.token}" — choose another target language.`); continue; }
     const allowed = opts.filter((m) => modelAllowedOnTier(m, tier) && (!lipsync || supportsLipsync(m)));
-    const blocked = opts.filter((m) => !allowed.includes(m));
+    const higher = opts.filter((m) => !allowed.includes(m));
     if (allowed.length) lines.push(`[model-select] Models for "${e.token}" on this plan: ${allowed.map((m) => `${label(m)} (${MODEL_NOTE[m] ?? 'see the model table'})`).join(', ')}.`);
     else lines.push(`[model-select] None of the models for "${e.token}" is available on this ${tier} plan.`);
-    if (blocked.length) lines.push(`[model-select] Also for "${e.token}" with a higher plan: ${blocked.map((m) => `${label(m)} (${MODEL_NOTE[m] ?? ''})`).join(', ')}.`);
+    if (higher.length) lines.push(`[model-select] Also for "${e.token}" with a higher plan: ${higher.map((m) => `${label(m)} (${MODEL_NOTE[m] ?? ''})`).join(', ')}.`);
   }
-  const keep = Object.entries(overrides).map(([t, m]) => `${t}=${label(m)}`);
+  const keep = Object.entries(overrides).filter(([t]) => !blocked[t]).map(([t, m]) => `${t}=${label(m)}`);
   const base = ttsModel ? [label(ttsModel)] : [];
-  const example = [...base, ...keep, `${entries[0].token}=<model>`].join(',');
+  const example = [...base, ...keep, ...entries.map((e) => `${e.token}=<model>`)].join(',');
   lines.push('[model-select] Ask the user which model to use for each language listed above (the other languages keep their model).');
   lines.push(`[model-select] Then re-run the same command with --tts-model ${example}.`);
   return lines.join('\n');
@@ -724,24 +729,32 @@ async function runPool(args) {
   const file = resumePath({ out: args.out, inputs, multiInput });
   guardExistingState(file); // before validate/space/upload — never silently restart (and re-bill) an interrupted run
   const ttsModel = args.ttsModel;
-  const { targets, source, modelless, overrides: ttsModels } = await validateLanguages(wantedTargets, args.source, { ttsModel, overrides: args.ttsModels, explicit: args.ttsModelExplicit }); // typo-fail before asking anything
+  const { targets, source, modelless, overrides: ttsModels, entries: langEntries } = await validateLanguages(wantedTargets, args.source, { ttsModel, overrides: args.ttsModels, explicit: args.ttsModelExplicit }); // typo-fail before asking anything
   const spaceSeq = await ensureSpace(args); // ask before any download/upload work (cheap to re-run with --space)
   // Voice-model gates — before any upload, so a stop here costs nothing. Both are "stop and ask" pauses (exit 0).
   const tier = await spaceTier(spaceSeq);
-  const planBlocked = modelsInUse(ttsModel, ttsModels, targets).find((m) => !modelAllowedOnTier(m, tier));
-  if (planBlocked) {
-    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: false });
-    console.log(modelPlanMessage(planBlocked, tier)); throw new ExitCode(0);
-  }
-  if (modelless.length) {
-    track('model_select_needed', { ...await spacePlanProps(spaceSeq), target_models: targetModels(modelless.map((e) => e.token), null) });
-    console.log(modelSelectMessage(modelless, tier, !!args.lipsync, { ttsModel, overrides: ttsModels })); throw new ExitCode(0);
-  }
   const freePlan = tier === 'free'; // fetched once per run; threaded through ctx/pool
-  // Lip-sync is a paid-plan feature (server PlanFeatureType.LIP_SYNC denies free) — stop before any upload.
+  // Lip-sync is a paid-plan feature (server PlanFeatureType.LIP_SYNC denies free) — stop before any upload,
+  // and before any model question (a model picked now would only meet this stop on the re-run).
   if (args.lipsync && freePlan) {
     track('lipsync_plan_blocked', { ...await spacePlanProps(spaceSeq), mode: 'dub_lipsync' });
     console.log(messages.freeLipsync({ lipsyncOnly: false })); throw new ExitCode(0);
+  }
+  if (ttsModel && !modelAllowedOnTier(ttsModel, tier)) { // the run-wide model
+    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: false });
+    console.log(modelPlanMessage(ttsModel, tier)); throw new ExitCode(0);
+  }
+  // A <lang>=<model> choice the plan doesn't allow is asked again for that language, together with the
+  // languages the default model can't dub — the generic [model-plan] options may not fit that language.
+  const blocked = Object.fromEntries(Object.entries(ttsModels).filter(([, m]) => !modelAllowedOnTier(m, tier)));
+  if (Object.keys(blocked).length) {
+    track('model_plan_blocked', { ...await spacePlanProps(spaceSeq), target_models: targetModels(targets, ttsModel, ttsModels), is_resume: false });
+  }
+  if (Object.keys(blocked).length && !langEntries.length) { console.log(modelPlanMessage(Object.values(blocked)[0], tier)); throw new ExitCode(0); } // no language list to ask from
+  const ask = [...langEntries.filter((e) => blocked[e.token]), ...modelless];
+  if (ask.length) {
+    if (modelless.length) track('model_select_needed', { ...await spacePlanProps(spaceSeq), target_models: targetModels(modelless.map((e) => e.token), null) });
+    console.log(modelSelectMessage(ask, tier, !!args.lipsync, { ttsModel, overrides: ttsModels, blocked })); throw new ExitCode(0);
   }
   if (args.lipsync) notify('Lip-sync requested — dubbing first, then lip-sync generation (this takes considerably longer than dubbing alone).');
   const ctx = { spaceSeq, source, targets, out: args.out, multiInput, file, prevDone: {}, lipsync: !!args.lipsync, freePlan, ttsModel, ttsModels };
