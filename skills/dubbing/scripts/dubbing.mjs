@@ -56,9 +56,9 @@ function totalDurationSec(perInput) {
 // Per-input lengths (sec) for telemetry: the upload register response's server-measured duration first,
 // else the known chunk span. null when any chunk's length is unknown (e.g. external URL — uploaded later).
 function inputDurationsSec(perInput) {
-  return (perInput || []).map((pin) => {
+  return (perInput || []).map((mediaInput) => {
     let sec = 0;
-    for (const c of pin.chunks || []) {
+    for (const c of mediaInput.chunks || []) {
       if (Number.isFinite(c.durationSec) && c.durationSec > 0) sec += c.durationSec;
       else if (Number.isFinite(c.startMs) && Number.isFinite(c.endMs)) sec += Math.round((c.endMs - c.startMs) / 1000);
       else return null; // one unknown chunk would make the input total lie
@@ -451,9 +451,9 @@ function remainingMinutes(chunks) {
 
 // Machine-readable project reference, one line per delivered (input × language). Lets the agent lip-sync
 // this exact dubbing later in the session (--lipsync-only) without re-dubbing. Not meant for end users.
-function emitProjectRef(pin, tRes, target, ctx, { lipsync }) {
+function emitProjectRef(mediaInput, tRes, target, ctx, { lipsync }) {
   const parts = [];
-  for (const c of pin.chunks) {
+  for (const c of mediaInput.chunks) {
     const r = tRes.find((x) => x.index === c.index);
     if (!r) return;
     if (r.status === 'PASSTHROUGH') {
@@ -467,7 +467,7 @@ function emitProjectRef(pin, tRes, target, ctx, { lipsync }) {
     } else return;
   }
   if (!parts.some((p) => p.seq != null)) return;
-  const input = pin.ref?.localPath ?? pin.ref?.sourceUrl ?? null;
+  const input = mediaInput.ref?.localPath ?? mediaInput.ref?.sourceUrl ?? null;
   // model: the voice model of the dub (absent on lip-sync-only runs) — lets --lipsync-only refuse a NIGHTINGALE dub up-front.
   console.log(`[project-ref] ${JSON.stringify({ v: 1, space: ctx.spaceSeq, input, lang: target, parts, lipsync: !!lipsync, model: ctx.ttsModel })}`);
 }
@@ -482,13 +482,13 @@ async function finishPool(allResults, perInput, ctx) {
   let hadSilentFail = false; // a whole input+language dropped for no voice → reason token for the completed event
   const lines = [];
 
-  for (const pin of perInput) {
-    const inRes = allResults.filter((r) => r.inputId === pin.inputId);
-    const isSplit = pin.chunks.length > 1;
+  for (const mediaInput of perInput) {
+    const inRes = allResults.filter((r) => r.inputId === mediaInput.inputId);
+    const isSplit = mediaInput.chunks.length > 1;
     for (const target of ctx.targets) {
       const tRes = inRes.filter((r) => r.target === target);
       if (!tRes.length) continue; // every part dropped before submit (quota stop) — resume delivers it, quota_exceeded already reported → not a failure
-      const tlab = multiLang ? `${labelOf(pin.inp)} (${target})` : labelOf(pin.inp);
+      const tlab = multiLang ? `${labelOf(mediaInput.inp)} (${target})` : labelOf(mediaInput.inp);
       const mergeable = tRes.filter((r) => r.status === 'OK' || r.status === 'PASSTHROUGH');
       if (mergeable.length && mergeable.every((r) => r.status === 'PASSTHROUGH')) {
         // every processed part was silent — merging would just hand the original back as a "dubbed" result
@@ -506,7 +506,7 @@ async function finishPool(allResults, perInput, ctx) {
         const url = projectUrl(mergeable[0].projectId, ls ? 'lipsync' : 'dub');
         if (ctx.freePlan) {
           const notes = [];
-          if (isPreviewCut(pin.chunks)) notes.push(`first ${Math.round(FREE_PREVIEW_MS / 1000)} seconds`);
+          if (isPreviewCut(mediaInput.chunks)) notes.push(`first ${Math.round(FREE_PREVIEW_MS / 1000)} seconds`);
           if (lsGone) notes.push('lip-sync failed — the dubbed video is on Perso');
           if (lsOwed) notes.push('lip-sync still owed — continuing finishes it');
           lines.push(messages.freeDelivery({
@@ -517,25 +517,25 @@ async function finishPool(allResults, perInput, ctx) {
           lines.push(`Kept on server, not saved: ${tlab} → ${url}`);
         }
         fullCount++;
-        emitProjectRef(pin, tRes, target, ctx, { lipsync: ls && !lsGone && !lsOwed });
+        emitProjectRef(mediaInput, tRes, target, ctx, { lipsync: ls && !lsGone && !lsOwed });
         continue;
       }
       const hasLs = mergeable.some((r) => r.lipsync);
       const lsFailed = mergeable.some((r) => r.lipsyncFailed);
       const lsPending = mergeable.some((r) => r.lipsyncPending);
-      if (mergeable.length > 1) notify(`Merging — ${labelOf(pin.inp)}${multiLang ? ` (${target})` : ''}`);
+      if (mergeable.length > 1) notify(`Merging — ${labelOf(mediaInput.inp)}${multiLang ? ` (${target})` : ''}`);
       const { outputs, report } = await mergeGroups(tRes);
       let saved = [];
       if (outputs.length) {
         const suffix = hasLs ? 'lipsync' : 'dubbed';
-        const paths = targetPaths(outputs, { inp: pin.inp, target, isSplit, multiInput: ctx.multiInput, multiLang, out: ctx.out, usedByDir, suffix });
+        const paths = targetPaths(outputs, { inp: mediaInput.inp, target, isSplit, multiInput: ctx.multiInput, multiLang, out: ctx.out, usedByDir, suffix });
         outputs.forEach((o, i) => copyFileSync(o.path, paths[i]));
         await rm(dirname(outputs[0].path), { recursive: true, force: true }).catch(() => {}); // clean up merge temp folder
         saved = paths;
       }
       if (saved.length) {
         const files = saved.map((p) => basename(p)).join(', ');
-        if (mergeable.length >= pin.chunks.length) {
+        if (mergeable.length >= mediaInput.chunks.length) {
           const notes = [];
           if (lsFailed) notes.push(hasLs ? 'lip-sync failed on some segments — dubbed video used there' : 'lip-sync failed — dubbed video delivered instead');
           if (lsPending) notes.push('lip-sync still generating — continuing will finish it');
@@ -544,12 +544,12 @@ async function finishPool(allResults, perInput, ctx) {
         } else {
           const recoverable = tRes.filter((r) => r.status === 'DLFAIL');
           const permanent = tRes.filter((r) => r.status === 'HARD_FAIL');
-          lines.push(`Dubbed ${mergeable.length} of ${pin.chunks.length} segments: ${tlab} → ${files}`);
+          lines.push(`Dubbed ${mergeable.length} of ${mediaInput.chunks.length} segments: ${tlab} → ${files}`);
           if (recoverable.length) lines.push(`  ${recoverable.length} unfinished (${reasonPhrase(recoverable)}) — recoverable at no extra charge by continuing`);
           if (permanent.length) lines.push(`  ${permanent.length} permanently failed (${reasonPhrase(permanent)}) — cannot be recovered`);
           partialCount++;
         }
-        emitProjectRef(pin, tRes, target, ctx, { lipsync: hasLs && !lsFailed && !lsPending });
+        emitProjectRef(mediaInput, tRes, target, ctx, { lipsync: hasLs && !lsFailed && !lsPending });
       } else {
         lines.push(`Could not dub: ${tlab} — ${report ?? 'no result'}`);
         if (tRes.every((r) => r.failKind === 'upload')) { failCount++; uploadFailUnits++; } // upload-only failure: no project created → reported by upload_failed, not dubbing_completed
@@ -774,12 +774,12 @@ async function creditPreflight(perInput, spaceSeq, targets, ttsModel) {
   const uhdBilled = UHD_BILLED_TIERS.includes(String(plan.planTier ?? '').toLowerCase());
   let needed = 0;
   let anyUhd = false;
-  for (const pin of perInput) {
+  for (const mediaInput of perInput) {
     let inputMs = 0;
-    for (const c of pin.chunks) {
+    for (const c of mediaInput.chunks) {
       let ms = Number.isFinite(c.startMs) && Number.isFinite(c.endMs) ? c.endMs - c.startMs : null;
-      if (ms == null && c.source === 'local' && (c.path || pin.inp?.localPath)) {
-        ms = (await probe(c.path ?? pin.inp.localPath).catch(() => ({}))).durationMs ?? null;
+      if (ms == null && c.source === 'local' && (c.path || mediaInput.inp?.localPath)) {
+        ms = (await probe(c.path ?? mediaInput.inp.localPath).catch(() => ({}))).durationMs ?? null;
       }
       if (ms == null || ms <= 0) return; // unknown duration → no estimate possible
       inputMs += ms;
@@ -788,7 +788,7 @@ async function creditPreflight(perInput, spaceSeq, targets, ttsModel) {
     let mult = 1;
     let dubMult = 1;
     if (uhdBilled) {
-      const src = pin.inp?.localPath ?? pin.chunks.find((c) => c.path)?.path;
+      const src = mediaInput.inp?.localPath ?? mediaInput.chunks.find((c) => c.path)?.path;
       const { width = 0, height = 0 } = src ? await probe(src).catch(() => ({})) : {};
       if (Math.max(width, height) >= 3840) { mult = UHD_CREDIT_MULT; dubMult = rate.k4 ? UHD_CREDIT_MULT : 1; anyUhd = true; } // resolution unknown → assume non-4K (estimate only; the server bills authoritatively)
     }
@@ -833,37 +833,37 @@ async function runResume(file) {
   const perInput = [];
   const saver = manifestSaver(ctx, perInput, m.done ?? {});
 
-  for (const pin of m.inputs) {
-    const inputStr = pin.ref.source === 'local' ? pin.ref.localPath : pin.ref.sourceUrl;
+  for (const mediaInput of m.inputs) {
+    const inputStr = mediaInput.ref.source === 'local' ? mediaInput.ref.localPath : mediaInput.ref.sourceUrl;
     let prepared = null;
     try {
       prepared = await prepareInput(inputStr); // re-check local / re-download URL
     } catch (e) {
       // Server-side work (re-downloads, pending lip-sync) can still proceed without the original;
       // only parts that would need re-cutting/re-uploading are skipped below.
-      console.log(`Original not available: ${pin.ref.originalName ?? inputStr ?? 'input'} (${e.message}) — continuing with server-side results only.`);
+      console.log(`Original not available: ${mediaInput.ref.originalName ?? inputStr ?? 'input'} (${e.message}) — continuing with server-side results only.`);
     }
     const inp = prepared
-      ? { ...prepared, originalName: prepared.originalName ?? pin.ref.originalName }
-      : { source: pin.ref.source ?? 'local', localPath: pin.ref.localPath ?? null, originalName: pin.ref.originalName ?? null };
+      ? { ...prepared, originalName: prepared.originalName ?? mediaInput.ref.originalName }
+      : { source: mediaInput.ref.source ?? 'local', localPath: mediaInput.ref.localPath ?? null, originalName: mediaInput.ref.originalName ?? null };
     const localPath = prepared ? (prepared.localPath ?? prepared.path ?? null) : null;
     const materialize = async (c) => {
       if (c.source === 'external') return null; // external cannot be re-cut → resubmit as-is
       if (!localPath) throw new Error('Original not found — cannot resume this part.');
       if (c.endMs == null) return localPath; // if whole (not split), the original
-      const mk = `${pin.inputId}|${c.index}`;
+      const mk = `${mediaInput.inputId}|${c.index}`;
       if (!matCache.has(mk)) matCache.set(mk, await recutChunk(localPath, c.startMs, c.endMs));
       return matCache.get(mk);
     };
 
     // Completed parts use re-download/original; LSWAIT/LSRUN continue the lip-sync chain from the recorded
     // projectSeq (never re-submitting paid work); the rest are resubmission targets (excluded from skip).
-    for (const c of pin.chunks) {
+    for (const c of mediaInput.chunks) {
       for (const target of targets) {
-        const k = `${pin.inputId}|${c.index}|${target}`;
+        const k = `${mediaInput.inputId}|${c.index}|${target}`;
         const d = m.done?.[k];
-        const base = { inputId: pin.inputId, index: c.index, target };
-        const tag = `[input ${pin.inputId + 1}] part ${c.index + 1}(${target})`;
+        const base = { inputId: mediaInput.inputId, index: c.index, target };
+        const tag = `[input ${mediaInput.inputId + 1}] part ${c.index + 1}(${target})`;
         if (d?.status === 'OK' || d?.status === 'RUN') {
           if (freePlan) {
             // Nothing is downloadable on a free space — confirm the project state and deliver it as a link.
@@ -882,7 +882,7 @@ async function runResume(file) {
             }
             continue;
           }
-          const out = join(outDir, `dub_${pin.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
+          const out = join(outDir, `dub_${mediaInput.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
           try {
             const dl = await download(d.projectSeq, m.spaceSeq, { kind: c.kind, outPath: out, lipsync: !!d.lipsync });
             downloaded.push({
@@ -910,7 +910,7 @@ async function runResume(file) {
           let s = null;
           try { s = await getStatus(d.projectSeq, m.spaceSeq); } catch { /* unknown → treat as still processing */ }
           if (s?.state === 'complete') {
-            pool.push({ inputId: pin.inputId, index: c.index, stage: 'lipsync', parentSeq: d.projectSeq, target, kind: c.kind, startMs: c.startMs, endMs: c.endMs, noDownload: freePlan });
+            pool.push({ inputId: mediaInput.inputId, index: c.index, stage: 'lipsync', parentSeq: d.projectSeq, target, kind: c.kind, startMs: c.startMs, endMs: c.endMs, noDownload: freePlan });
             log(`${tag} dubbed — lip-sync will be requested`);
             skip.add(k);
           } else if (s?.state === 'failed') {
@@ -937,7 +937,7 @@ async function runResume(file) {
             skip.add(k);
             continue;
           }
-          const out = join(outDir, `lip_${pin.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
+          const out = join(outDir, `lip_${mediaInput.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
           try {
             const dl = await download(d.projectSeq, m.spaceSeq, { lipsync: true, outPath: out });
             downloaded.push({ ...base, status: 'OK', path: out, projectId: d.projectSeq, lipsync: true, dubProjectId: d.dubSeq ?? null, name: dl.fileName });
@@ -947,7 +947,7 @@ async function runResume(file) {
             let s = null;
             try { s = await getStatus(d.projectSeq, m.spaceSeq); } catch { /* unknown → keep waiting */ }
             if (s?.state === 'failed' && d.dubSeq != null) {
-              const out2 = join(outDir, `dub_${pin.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
+              const out2 = join(outDir, `dub_${mediaInput.inputId}_${String(c.index).padStart(3, '0')}_${target}.mp4`);
               try {
                 const dl = await download(d.dubSeq, m.spaceSeq, { kind: c.kind, outPath: out2 });
                 downloaded.push({ ...base, status: 'OK', path: out2, projectId: d.dubSeq, lipsyncFailed: true, reason: s.message ?? 'lipsync_failed', name: dl.fileName });
@@ -974,24 +974,24 @@ async function runResume(file) {
     }
 
     // Re-cut only parts that have at least one incomplete language and add them to the pool (languages are filtered out via skip).
-    for (const c of pin.chunks) {
-      const missing = targets.filter((t) => !skip.has(`${pin.inputId}|${c.index}|${t}`));
+    for (const c of mediaInput.chunks) {
+      const missing = targets.filter((t) => !skip.has(`${mediaInput.inputId}|${c.index}|${t}`));
       if (!missing.length) continue;
       if (c.parentSeq != null) {
         // lipsync-only plan interrupted before submission — the dubbed project is known, only lip-sync is owed
-        for (const t of missing) pool.push({ inputId: pin.inputId, index: c.index, stage: 'lipsync', parentSeq: c.parentSeq, target: t, kind: c.kind ?? 'video', startMs: c.startMs, endMs: c.endMs, noDownload: freePlan });
+        for (const t of missing) pool.push({ inputId: mediaInput.inputId, index: c.index, stage: 'lipsync', parentSeq: c.parentSeq, target: t, kind: c.kind ?? 'video', startMs: c.startMs, endMs: c.endMs, noDownload: freePlan });
       } else if (c.source === 'external') {
-        pool.push({ inputId: pin.inputId, index: c.index, source: 'external', sourceUrl: c.sourceUrl, kind: c.kind, noDownload: freePlan });
+        pool.push({ inputId: mediaInput.inputId, index: c.index, source: 'external', sourceUrl: c.sourceUrl, kind: c.kind, noDownload: freePlan });
       } else {
         try {
           const path = await materialize(c);
-          pool.push({ inputId: pin.inputId, index: c.index, source: 'local', path, startMs: c.startMs, endMs: c.endMs, originalName: basename(path), title: c.title, kind: c.kind, noDownload: freePlan });
+          pool.push({ inputId: mediaInput.inputId, index: c.index, source: 'local', path, startMs: c.startMs, endMs: c.endMs, originalName: basename(path), title: c.title, kind: c.kind, noDownload: freePlan });
         } catch (e) {
-          log(`[input ${pin.inputId + 1}] part ${c.index + 1} needs the original video to be re-dubbed — skipped (${e.message})`);
+          log(`[input ${mediaInput.inputId + 1}] part ${c.index + 1} needs the original video to be re-dubbed — skipped (${e.message})`);
         }
       }
     }
-    perInput.push({ inputId: pin.inputId, inp, ref: pin.ref, chunks: pin.chunks });
+    perInput.push({ inputId: mediaInput.inputId, inp, ref: mediaInput.ref, chunks: mediaInput.chunks });
   }
 
   if (pool.length) notify('Translating (resume)');
@@ -1177,20 +1177,20 @@ async function runResumeSeparation(m, file) {
   const ctx = { spaceSeq, out: m.out ?? null, file, freePlan: await isFreePlan(spaceSeq) };
   const perInput = [];
   const recutCache = new Map(); // `${inputId}|${index}` → re-cut path (once per part)
-  for (const pin of m.inputs) {
-    const inputStr = pin.ref.source === 'local' ? pin.ref.localPath : pin.ref.sourceUrl;
+  for (const mediaInput of m.inputs) {
+    const inputStr = mediaInput.ref.source === 'local' ? mediaInput.ref.localPath : mediaInput.ref.sourceUrl;
     let localPath = null; // null when the original can't be re-prepared → materializeFor's guard fires cleanly (server-side parts still resume)
     try { const prepared = await prepareInput(inputStr); localPath = prepared.localPath ?? prepared.path ?? null; }
-    catch (e) { console.log(`Original not available: ${pin.ref.originalName ?? inputStr ?? 'input'} (${e.message}) — server-side results only.`); }
-    perInput.push({ inputId: pin.inputId, ref: pin.ref, inp: pin.ref, chunks: pin.chunks, _localPath: localPath });
+    catch (e) { console.log(`Original not available: ${mediaInput.ref.originalName ?? inputStr ?? 'input'} (${e.message}) — server-side results only.`); }
+    perInput.push({ inputId: mediaInput.inputId, ref: mediaInput.ref, inp: mediaInput.ref, chunks: mediaInput.chunks, _localPath: localPath });
   }
   const saver = sepSaver(ctx, perInput, m.done ?? {});
-  const materializeFor = async (pin, c) => {
+  const materializeFor = async (mediaInput, c) => {
     if (c.source === 'external') return null; // can't re-cut → upload the source URL
-    if (!pin._localPath) throw new Error('Original not found — cannot resume this part.');
-    if (c.endMs == null) return pin._localPath; // whole (unsplit) → the original
-    const mk = `${pin.inputId}|${c.index}`;
-    if (!recutCache.has(mk)) recutCache.set(mk, await recutChunk(pin._localPath, c.startMs, c.endMs));
+    if (!mediaInput._localPath) throw new Error('Original not found — cannot resume this part.');
+    if (c.endMs == null) return mediaInput._localPath; // whole (unsplit) → the original
+    const mk = `${mediaInput.inputId}|${c.index}`;
+    if (!recutCache.has(mk)) recutCache.set(mk, await recutChunk(mediaInput._localPath, c.startMs, c.endMs));
     return recutCache.get(mk);
   };
   const pending = await separationProcess(perInput, spaceSeq, ctx, saver, materializeFor, true);
@@ -1207,13 +1207,13 @@ async function separationProcess(perInput, spaceSeq, ctx, saver, materializeFor,
   const total = perInput.length;
   const ticker = makeStatusTicker(statusIntervalMs(totalDurationSec(perInput)));
   for (let i = 0; i < perInput.length; i++) {
-    const pin = perInput[i];
+    const mediaInput = perInput[i];
     try {
-      const { byTrack, seqs } = await separateChunks(pin, spaceSeq, tmp, saver, materializeFor, flags, { ticker, index: i, total, freePlan: ctx.freePlan });
+      const { byTrack, seqs } = await separateChunks(mediaInput, spaceSeq, tmp, saver, materializeFor, flags, { ticker, index: i, total, freePlan: ctx.freePlan });
       // Free plan: nothing was downloaded (the server refuses it) — deliver the separation project link instead.
       const { line, excluded } = ctx.freePlan
-        ? { line: freeSeparationLine(pin, seqs, byTrack), excluded: false }
-        : await saveSeparationTracks(pin, byTrack, { out: ctx.out, usedByDir });
+        ? { line: freeSeparationLine(mediaInput, seqs, byTrack), excluded: false }
+        : await saveSeparationTracks(mediaInput, byTrack, { out: ctx.out, usedByDir });
       notify(total > 1 ? `${line} (${i + 1}/${total})` : line); // stream each finished input, don't buffer to the end
       if (line.startsWith('Could not separate')) failCount++; else if (excluded) partialCount++; else fullCount++;
     } catch (e) {
@@ -1223,10 +1223,10 @@ async function separationProcess(perInput, spaceSeq, ctx, saver, materializeFor,
         console.log(`[resume-state] ${ctx.file}`);
         throw new ExitCode(0); // credits ran out but finished work was delivered + resume is available — a recoverable stop, not a failure (matches the dub path)
       }
-      if (e?.name === 'UnsupportedMediaError') { notify(skipMsg(labelOf(pin.inp ?? pin.ref), e)); continue; }
+      if (e?.name === 'UnsupportedMediaError') { notify(skipMsg(labelOf(mediaInput.inp ?? mediaInput.ref), e)); continue; }
       flags.pending = true; // errored after some chunks may have been billed → keep state so resume re-downloads them
       failCount++;
-      notify(`Could not separate: ${labelOf(pin.inp ?? pin.ref)} — ${friendlyError(e)}`);
+      notify(`Could not separate: ${labelOf(mediaInput.inp ?? mediaInput.ref)} — ${friendlyError(e)}`);
     }
   }
   const delivered = fullCount + partialCount;
@@ -1271,8 +1271,8 @@ async function separationProcess(perInput, spaceSeq, ctx, saver, materializeFor,
 }
 
 // Free-plan delivery line for one separated input: the completed projects, as Perso links.
-function freeSeparationLine(pin, seqs, byTrack) {
-  const label = labelOf(pin.inp ?? pin.ref);
+function freeSeparationLine(mediaInput, seqs, byTrack) {
+  const label = labelOf(mediaInput.inp ?? mediaInput.ref);
   if (!seqs.length) return `Could not separate: ${label} — ${byTrack.get('voice').find((r) => r.reason)?.reason ?? 'no result'}`;
   return messages.freeDelivery({ label, url: seqs.map((s) => projectUrl(s, 'separation')).join(' · '), what: 'separated audio' });
 }
@@ -1280,14 +1280,14 @@ function freeSeparationLine(pin, seqs, byTrack) {
 // Separate one input's chunks. A chunk with a recorded projectId is polled/re-downloaded (no re-submit); the rest are
 // (re-cut/uploaded and) submitted, checkpointing the projectId the instant it exists.
 // Returns the per-track pieces to merge plus the completed projectSeqs (the free plan's only deliverable).
-async function separateChunks(pin, spaceSeq, tmp, saver, materializeFor, flags, status = {}) {
+async function separateChunks(mediaInput, spaceSeq, tmp, saver, materializeFor, flags, status = {}) {
   const byTrack = new Map(SEPARATION_TRACKS.map((t) => [t, []]));
   const seqs = [];
   const heartbeat = (c) => status.ticker?.tick(() =>
-    `separating — file ${(status.index ?? 0) + 1}/${status.total ?? 1}${pin.chunks.length > 1 ? `, part ${c.index + 1}/${pin.chunks.length}` : ''}`);
+    `separating — file ${(status.index ?? 0) + 1}/${status.total ?? 1}${mediaInput.chunks.length > 1 ? `, part ${c.index + 1}/${mediaInput.chunks.length}` : ''}`);
   const gap = (index, reason) => { for (const t of SEPARATION_TRACKS) byTrack.get(t).push({ index, status: 'HARD_FAIL', reason }); };
-  for (const c of pin.chunks) {
-    const prev = saver.done[`${pin.inputId}|${c.index}`];
+  for (const c of mediaInput.chunks) {
+    const prev = saver.done[`${mediaInput.inputId}|${c.index}`];
     if (prev?.status === 'HARD_FAIL') { gap(c.index, prev.reason ?? 'failed'); continue; }
     let projectId = prev?.projectId ?? null;
     let obtainedMedia = false; // media in hand (uploaded or pre-existing) → a later failure is not an upload failure
@@ -1295,30 +1295,30 @@ async function separateChunks(pin, spaceSeq, tmp, saver, materializeFor, flags, 
       if (projectId == null) { // never submitted → (re-cut/upload and) submit
         let mediaSeq = c.mediaSeq ?? null, kind = c.kind ?? 'video';
         if (mediaSeq == null) {
-          const cut = materializeFor ? await materializeFor(pin, c) : null;
+          const cut = materializeFor ? await materializeFor(mediaInput, c) : null;
           const ref = cut ? { source: 'local', localPath: cut, originalName: basename(cut) } // basename keeps the extension (c.title has none)
-            : (c.source === 'external' ? { source: 'external', sourceUrl: c.sourceUrl } : refOf(pin.inp ?? pin.ref));
+            : (c.source === 'external' ? { source: 'external', sourceUrl: c.sourceUrl } : refOf(mediaInput.inp ?? mediaInput.ref));
           ({ seq: mediaSeq, kind } = await upload(ref, spaceSeq));
         }
         obtainedMedia = true;
         ([projectId] = await requestAudioSeparation(spaceSeq, mediaSeq, { title: c.title, kind }));
         if (projectId == null) throw new Error('Separation request was not accepted.');
-        saver.onSubmit(pin.inputId, c.index, projectId); // checkpoint the billed unit before any wait
-        if (pin.chunks.length > 1) log(`part ${c.index + 1}/${pin.chunks.length}: separation submitted`);
+        saver.onSubmit(mediaInput.inputId, c.index, projectId); // checkpoint the billed unit before any wait
+        if (mediaInput.chunks.length > 1) log(`part ${c.index + 1}/${mediaInput.chunks.length}: separation submitted`);
       }
       if (prev?.status !== 'OK') { // RUN (resume) or freshly submitted → wait for completion
         const st = await waitForProject(projectId, spaceSeq, () => heartbeat(c));
         if (st.state !== 'complete') {
           if (st.timedOut) { flags.pending = true; gap(c.index, st.message ?? 'timed out'); continue; } // may still be running (paid) → keep the RUN checkpoint so resume re-polls it
-          saver.onFail(pin.inputId, c.index, st.message ?? st.failureReason ?? 'failed'); // genuine server failure → terminal
+          saver.onFail(mediaInput.inputId, c.index, st.message ?? st.failureReason ?? 'failed'); // genuine server failure → terminal
           gap(c.index, st.message ?? st.failureReason ?? 'failed');
           continue;
         }
-        saver.onComplete(pin.inputId, c.index, projectId);
+        saver.onComplete(mediaInput.inputId, c.index, projectId);
       }
       seqs.push(projectId);
       if (status.freePlan) continue; // free: the tracks are not downloadable — the project link is the deliverable
-      const tracks = await downloadSeparation(projectId, spaceSeq, (label, ext) => join(tmp, `sep_${pin.inputId}_${c.index}_${label}${ext}`));
+      const tracks = await downloadSeparation(projectId, spaceSeq, (label, ext) => join(tmp, `sep_${mediaInput.inputId}_${c.index}_${label}${ext}`));
       for (const t of tracks) byTrack.get(t.label)?.push({ index: c.index, status: 'OK', path: t.path, name: t.fileName });
     } catch (e) {
       if (e?.httpStatus === 402) throw e; // credit-out → let separationProcess deliver finished parts + surface the resume path
@@ -1327,7 +1327,7 @@ async function separateChunks(pin, spaceSeq, tmp, saver, materializeFor, flags, 
         // defined upload rejection (unsupported format / undownloadable external URL) → terminal, so resume
         // doesn't loop on it; keep the server's message for the user and record it for the upload_failed event.
         const msg = up.message || (up.token === 'unsupported_format' ? 'unsupported media format' : 'upload failed');
-        saver.onFail(pin.inputId, c.index, msg, { failKind: 'upload', failToken: up.token, failCode: up.code, failSource: c.source === 'external' ? 'external' : 'local' });
+        saver.onFail(mediaInput.inputId, c.index, msg, { failKind: 'upload', failToken: up.token, failCode: up.code, failSource: c.source === 'external' ? 'external' : 'local' });
         gap(c.index, msg);
         continue;
       }
@@ -1339,8 +1339,8 @@ async function separateChunks(pin, spaceSeq, tmp, saver, materializeFor, flags, 
   return { byTrack, seqs };
 }
 
-async function saveSeparationTracks(pin, byTrack, { out, usedByDir }) {
-  const inp = pin.inp ?? pin.ref;
+async function saveSeparationTracks(mediaInput, byTrack, { out, usedByDir }) {
+  const inp = mediaInput.inp ?? mediaInput.ref;
   const dir = out ?? inputSaveDir(inp); // --separate treats --out as a folder (three tracks per input)
   mkdirSync(dir, { recursive: true });
   const stem = String(labelOf(inp)).replace(/\.[^.\\/]+$/, '') || 'output';
@@ -1414,9 +1414,9 @@ async function main() {
   let updateNotice = null; // daily version check, kicked off in the background and printed after the work finishes
   let args = {};
   try {
-    preloadKeyEnv(); // pre-inject the key into env before async (at a clean point) → avoid a synchronous powershell call/crash in the main process
-    primeTelemetrySpace(); // env pin / previous run — parseArgs itself can emit lang_invalid
+    primeTelemetrySpace(); // Use an available workspace hint before parsing arguments — parseArgs itself can emit lang_invalid
     args = parseArgs(process.argv.slice(2));
+    if (!args.help) preloadKeyEnv(); // Cache the Windows credential only for a requested operation.
     if (args.host) setAgentHost(args.host); // agent self-reports its runtime (telemetry only) — set before any track()
     setKeyUsed(true); // dubbing/lip-sync/separation all run on Perso's servers → key always used
     if (!args.help) {

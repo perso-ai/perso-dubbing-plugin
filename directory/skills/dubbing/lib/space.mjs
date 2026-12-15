@@ -54,7 +54,7 @@ export async function spacePlanProps(spaceSeq) {
   } catch { return { plan_tier: null, plan_name: null }; }
 }
 
-/** Non-interactive spaceSeq resolution: env pin → the only space. With several spaces the user must choose
+/** Non-interactive spaceSeq resolution: use PERSO_SPACE_SEQ or the sole workspace. With several spaces the user must choose
  *  (dubbing.mjs asks by name); here we can only fail with guidance. */
 export async function resolveSpace() {
   const pinned = Number(process.env.PERSO_SPACE_SEQ);

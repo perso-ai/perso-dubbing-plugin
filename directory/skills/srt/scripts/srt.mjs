@@ -194,32 +194,32 @@ function sttSaver(ctx, perInput, prevDone = {}) {
 
 // Get a usable prepared-input object for uploading: the fresh-run object as-is; on resume re-prepare
 // from the recorded ref (re-stat the local file / re-download the URL).
-async function materialize(pin) {
-  const cur = pin.inp;
+async function materialize(mediaInput) {
+  const cur = mediaInput.inp;
   if (cur?.source === 'external') return cur;
   if (cur?.localPath && existsSync(cur.localPath)) return cur;
-  const inputStr = pin.ref.source === 'local' ? pin.ref.localPath : pin.ref.sourceUrl;
+  const inputStr = mediaInput.ref.source === 'local' ? mediaInput.ref.localPath : mediaInput.ref.sourceUrl;
   const prepared = await prepareInput(inputStr);
-  pin.inp = prepared;
+  mediaInput.inp = prepared;
   return prepared;
 }
 
 // Upload once per input; every language of that input reuses the same mediaSeq (billing is per STT project).
 // A pre-pass upload failure is remembered on the input and re-thrown here, so the caller's error handling
 // sees it exactly once and the same file is never uploaded twice.
-async function ensureMedia(pin, spaceSeq, saver, { forceReupload = false } = {}) {
-  if (pin.uploadError) throw pin.uploadError;
-  if (pin.mediaSeq != null && !forceReupload) return;
-  const prepared = await materialize(pin);
+async function ensureMedia(mediaInput, spaceSeq, saver, { forceReupload = false } = {}) {
+  if (mediaInput.uploadError) throw mediaInput.uploadError;
+  if (mediaInput.mediaSeq != null && !forceReupload) return;
+  const prepared = await materialize(mediaInput);
   const { seq, kind, durationSec, originalName } = await upload(prepared, spaceSeq);
-  pin.mediaSeq = seq;
-  pin.kind = kind;
+  mediaInput.mediaSeq = seq;
+  mediaInput.kind = kind;
   // A URL input has no name of its own until the import resolves the platform title.
   if (originalName && !prepared.originalName) {
     prepared.originalName = originalName;
-    if (pin.ref) pin.ref.originalName = originalName; // persist so resume reports the same name
+    if (mediaInput.ref) mediaInput.ref.originalName = originalName; // persist so resume reports the same name
   }
-  if (durationSec != null) pin.durationSec = durationSec; // server-measured length (register response)
+  if (durationSec != null) mediaInput.durationSec = durationSec; // server-measured length (register response)
   saver.writeNow(); // persist the mediaSeq (and duration) so resume reuses the finished upload
 }
 
@@ -299,30 +299,30 @@ async function sttProcess(perInput, ctx, saver, isResume) {
       recovered: !!isResume && ctx.resumedFrom === 'quota' && ok > 0,
     });
   };
-  for (const pin of perInput) {
-    let name = labelOf(pin.inp ?? pin.ref);
+  for (const mediaInput of perInput) {
+    let name = labelOf(mediaInput.inp ?? mediaInput.ref);
     try {
-      const prev = saver.done[pin.inputId];
+      const prev = saver.done[mediaInput.inputId];
       if (prev?.status === 'HARD_FAIL') { if (prev.failKind === 'upload') uploadFailCount++; streamDone(`Could not extract: ${name} — ${prev.reason ?? 'failed'}`); fail++; continue; } // a persisted upload failure stays excluded from stt_completed
       if (prev?.status === 'OK' && prev.savedPath && existsSync(prev.savedPath)) {
-        emitMapping(pin.inp ?? pin.ref, langs, prev.savedPath, prev.projectId); // re-print so the agent gets the full mapping on resume
+        emitMapping(mediaInput.inp ?? mediaInput.ref, langs, prev.savedPath, prev.projectId); // re-print so the agent gets the full mapping on resume
         streamDone(`Subtitle ready: ${name} → ${basename(prev.savedPath)}`); ok++; savedLocal++;
         continue;
       }
       let projectId = prev?.projectId ?? null;
       if (projectId == null) { // never submitted → upload and submit
-        await ensureMedia(pin, spaceSeq, saver);
-        name = labelOf(pin.inp ?? pin.ref); // the import may have resolved a real title for a URL input
+        await ensureMedia(mediaInput, spaceSeq, saver);
+        name = labelOf(mediaInput.inp ?? mediaInput.ref); // the import may have resolved a real title for a URL input
         try {
-          ([projectId] = await requestStt(spaceSeq, pin.mediaSeq, { title: name, kind: pin.kind ?? 'video' }));
+          ([projectId] = await requestStt(spaceSeq, mediaInput.mediaSeq, { title: name, kind: mediaInput.kind ?? 'video' }));
         } catch (e) {
           // A mediaSeq recorded in the state file may have expired server-side — re-upload once and retry.
           if (e?.httpStatus === 402 || !isResume) throw e;
-          await ensureMedia(pin, spaceSeq, saver, { forceReupload: true });
-          ([projectId] = await requestStt(spaceSeq, pin.mediaSeq, { title: name, kind: pin.kind ?? 'video' }));
+          await ensureMedia(mediaInput, spaceSeq, saver, { forceReupload: true });
+          ([projectId] = await requestStt(spaceSeq, mediaInput.mediaSeq, { title: name, kind: mediaInput.kind ?? 'video' }));
         }
         if (projectId == null) throw new Error('The subtitle request was not accepted.');
-        saver.onSubmit(pin.inputId, projectId); // checkpoint the billed unit before any wait
+        saver.onSubmit(mediaInput.inputId, projectId); // checkpoint the billed unit before any wait
         log(`${name}: subtitle project submitted`);
       }
       const st = await waitForProject(projectId, spaceSeq, () => ticker.tick(() => `subtitles ${ok + fail}/${total}`));
@@ -330,19 +330,19 @@ async function sttProcess(perInput, ctx, saver, isResume) {
         if (st.timedOut) { flags.pending = true; streamDone(`Could not extract: ${name} — ${st.message}`); fail++; continue; } // may still be running (paid) → keep the RUN checkpoint so resume re-polls it
         if (st.noVoice) noVoice++;
         const reason = st.noVoice ? 'no voice detected in the source' : (st.message ?? st.failureReason ?? 'failed');
-        saver.onFail(pin.inputId, reason); // genuine server failure → terminal (no automatic retry)
+        saver.onFail(mediaInput.inputId, reason); // genuine server failure → terminal (no automatic retry)
         streamDone(`Could not extract: ${name} — ${reason}`); fail++;
         continue;
       }
       if (ctx.freePlan) {
         // Free space: the server refuses every download (VT5003), so the extraction is delivered as a
         // project link. No local file → no [srt-original] line and nothing for the agent to translate.
-        saver.onComplete(pin.inputId, projectId, null);
+        saver.onComplete(mediaInput.inputId, projectId, null);
         streamDone(messages.freeDelivery({ label: name, url: projectUrl(projectId, 'stt'), what: 'subtitles' }));
         ok++;
         continue;
       }
-      const dir = out ?? inputSaveDir(pin.inp?.localPath ? pin.inp : pin.ref);
+      const dir = out ?? inputSaveDir(mediaInput.inp?.localPath ? mediaInput.inp : mediaInput.ref);
       mkdirSync(dir, { recursive: true });
       let saved;
       try {
@@ -356,8 +356,8 @@ async function sttProcess(perInput, ctx, saver, isResume) {
         streamDone(`Could not extract: ${name} — ${friendlyError(e)}`); fail++;
         continue;
       }
-      saver.onComplete(pin.inputId, projectId, saved.path);
-      emitMapping(pin.inp ?? pin.ref, langs, saved.path, projectId);
+      saver.onComplete(mediaInput.inputId, projectId, saved.path);
+      emitMapping(mediaInput.inp ?? mediaInput.ref, langs, saved.path, projectId);
       streamDone(`Subtitle ready: ${name} → ${basename(saved.path)}`); ok++; savedLocal++;
     } catch (e) {
       if (e?.httpStatus === 402) { // out of credits — finished inputs already streamed above → just the top-up/resume path
@@ -377,9 +377,9 @@ async function sttProcess(perInput, ctx, saver, isResume) {
       if (isOverLimit(e)) {
         // The register rejected this media, so there is no server-measured duration — best-effort
         // local probe for telemetry only (null when ffprobe is unavailable).
-        let durSec = pin.durationSec ?? null;
-        if (durSec == null && pin.inp?.localPath) {
-          const ms = (await probe(pin.inp.localPath).catch(() => ({}))).durationMs;
+        let durSec = mediaInput.durationSec ?? null;
+        if (durSec == null && mediaInput.inp?.localPath) {
+          const ms = (await probe(mediaInput.inp.localPath).catch(() => ({}))).durationMs;
           durSec = Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : null;
         }
         track('stt_over_limit', {
@@ -398,13 +398,13 @@ async function sttProcess(perInput, ctx, saver, isResume) {
         continue;
       }
       // Only a pre-project (upload-phase) failure counts as an upload failure — if the media already uploaded
-      // (pin.mediaSeq set), a later 4xx came from the STT-project request and must stay a normal/transient failure.
-      const up = pin.mediaSeq == null ? classifyUploadError(e) : null;
+      // (mediaInput.mediaSeq set), a later 4xx came from the STT-project request and must stay a normal/transient failure.
+      const up = mediaInput.mediaSeq == null ? classifyUploadError(e) : null;
       if (up) {
-        const source = (pin.inp?.source ?? pin.ref?.source) === 'external' ? 'external' : 'local';
+        const source = (mediaInput.inp?.source ?? mediaInput.ref?.source) === 'external' ? 'external' : 'local';
         track('upload_failed', { ...await spacePlanProps(spaceSeq), source, reason: up.token, code: up.code, is_resume: isResume });
         if (up.token === 'unsupported_format') { notify(skipMsg(name, e)); continue; } // keep the "convert it" suggestion; not counted as a fail
-        saver.onFail(pin.inputId, up.message || up.token, { failKind: 'upload' }); // terminal → resume won't loop on the same doomed upload
+        saver.onFail(mediaInput.inputId, up.message || up.token, { failKind: 'upload' }); // terminal → resume won't loop on the same doomed upload
         uploadFailCount++;
         streamDone(`Could not extract: ${name} — ${up.message || up.token}`); fail++;
         continue;
@@ -447,11 +447,11 @@ async function runStt(args) {
   // Upload everything up-front (the upload itself doesn't bill — project creation does): the register
   // response carries each input's server-measured duration for stt_submitted. A failed upload is
   // remembered on the input and surfaced by sttProcess with its normal handling.
-  for (const pin of perInput) {
+  for (const mediaInput of perInput) {
     try {
-      log(`${labelOf(pin.inp ?? pin.ref)}: uploading... (large files take a while)`);
-      await ensureMedia(pin, spaceSeq, saver);
-    } catch (e) { pin.uploadError = e; }
+      log(`${labelOf(mediaInput.inp ?? mediaInput.ref)}: uploading... (large files take a while)`);
+      await ensureMedia(mediaInput, spaceSeq, saver);
+    } catch (e) { mediaInput.uploadError = e; }
   }
   const knownDur = perInput.map((p) => p.durationSec).filter((d) => d != null);
   track('stt_submitted', {
@@ -476,8 +476,8 @@ async function runResume(fileArg) {
   track('resume_started', { resumed_from: m.stopReason ?? 'manual' });
   const ctx = { spaceSeq: m.spaceSeq, out: m.out ?? null, targets: m.targets ?? [], file: fileArg, resumedFrom: m.stopReason ?? 'manual', freePlan: await isFreePlan(m.spaceSeq) };
   if (!ctx.targets.length) throw new Error('Corrupt state file (no target languages) — run again from the original command.');
-  // pin.inp starts as the recorded ref; materialize() re-prepares it only if an upload is actually needed.
-  const perInput = m.inputs.map((pin) => ({ inputId: pin.inputId, ref: pin.ref, inp: pin.ref, mediaSeq: pin.mediaSeq ?? null, kind: pin.kind ?? null, durationSec: pin.durationSec ?? null }));
+  // mediaInput.inp starts as the recorded ref; materialize() re-prepares it only if an upload is actually needed.
+  const perInput = m.inputs.map((mediaInput) => ({ inputId: mediaInput.inputId, ref: mediaInput.ref, inp: mediaInput.ref, mediaSeq: mediaInput.mediaSeq ?? null, kind: mediaInput.kind ?? null, durationSec: mediaInput.durationSec ?? null }));
   const saver = sttSaver(ctx, perInput, m.version === 1 ? migrateDoneV1(m.done) : m.done ?? {});
   const pending = await sttProcess(perInput, ctx, saver, true);
   finishState(ctx.file, pending);
@@ -667,11 +667,10 @@ async function main() {
   let args = {};
   let offline = false;
   try {
-    primeTelemetrySpace(); // env pin / previous run — parseArgs itself can throw before any event
+    primeTelemetrySpace(); // Use an available workspace hint before parsing arguments — parseArgs itself can throw before any event
     args = parseArgs(process.argv.slice(2));
     offline = !!(args.check || args.retime); // local QA — no update check, no telemetry, no key gate
-    // pre-inject the key into env before async (at a clean point) → avoid a synchronous powershell call/crash in the main
-    // process; skipped for offline QA so those runs never touch key material (parseArgs is synchronous, still before await).
+    // Only preload the Windows credential for online work. Offline QA and help do not need a key.
     if (!args.help && !offline) preloadKeyEnv();
     if (args.host) setAgentHost(args.host); // agent self-reports its runtime (telemetry only) — set before any track()
     setKeyUsed(!offline); // keyed extraction/resume → true; offline QA (--check/--retime) uses no key → false

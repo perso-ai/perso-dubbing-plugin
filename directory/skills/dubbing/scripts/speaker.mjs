@@ -465,7 +465,7 @@ async function run(args) {
 async function main() {
   let exitCode = 0;
   try {
-    preloadKeyEnv(); // pre-inject the key into env before async (at a clean point)
+    preloadKeyEnv(); // Cache the Windows credential in memory before asynchronous work.
     const args = parseArgs(process.argv.slice(2));
     if (args.host) setAgentHost(args.host); // agent self-report (telemetry only) — before any track()
     setKeyUsed(true); // speaker operations run against a Perso project → key always used
