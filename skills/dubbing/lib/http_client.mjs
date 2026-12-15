@@ -18,7 +18,7 @@ export class PersoApiError extends Error {
 
 export class MissingKeyError extends Error {
   constructor() {
-    super('XP_API_KEY not set — see scripts/resolve_key.mjs --check');
+    super('Perso API key not set — see scripts/resolve_key.mjs --check');
     this.name = 'MissingKeyError';
   }
 }

@@ -1,0 +1,21 @@
+{
+  "name": "perso-dubbing",
+  "description": "Dub videos with optional lip-sync, separate audio, extract and style subtitles, and cut clips with Perso AI and local media tools.",
+  "version": "0.8.16-claude.7",
+  "author": {
+    "name": "Perso AI (ESTsoft)",
+    "url": "https://perso.ai/"
+  },
+  "homepage": "https://perso.ai/dubbing/agents",
+  "repository": "https://github.com/perso-ai/perso-dubbing-plugin",
+  "license": "MIT",
+  "keywords": [
+    "dubbing",
+    "video-translation",
+    "lip-sync",
+    "srt",
+    "subtitles",
+    "perso-ai",
+    "media"
+  ]
+}

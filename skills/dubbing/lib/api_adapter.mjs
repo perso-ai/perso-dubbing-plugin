@@ -7,6 +7,7 @@ import { basename, extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { get, post, put, PersoApiError } from './http_client.mjs';
+import { fetchMedia } from './request_safety.mjs';
 import { AUDIO_EXT, persoBaseUrl } from './config.mjs';
 import { targetLanguageFields } from './languages.mjs';
 
@@ -68,12 +69,17 @@ async function uploadLocal(localPath, fileName, spaceSeq) {
   const sas = await get('/file/api/upload/sas-token', { query: { fileName: name } });
   const blobSasUrl = sas?.blobSasUrl;
   if (!blobSasUrl) throw new Error('Failed to get an upload token — check your API key and permissions.');
+  const uploadUrl = new URL(blobSasUrl);
+  if (uploadUrl.protocol !== 'https:' || uploadUrl.username || uploadUrl.password) {
+    throw new Error('Unsafe media upload URL.');
+  }
 
   // 2) PUT directly to Azure Blob (without XP-API-KEY).
   //    Stream the file instead of loading it entirely into memory → safe even for files over 2GiB (the readFile limit).
   const { size } = await stat(localPath);
-  const blobRes = await fetch(blobSasUrl, {
+  const blobRes = await fetch(uploadUrl.href, {
     method: 'PUT',
+    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     headers: { 'x-ms-blob-type': 'BlockBlob', 'Content-Length': String(size) },
     body: createReadStream(localPath),
     duplex: 'half', // undici: required for streaming the request body
@@ -321,7 +327,7 @@ async function fetchToFile(url, outPath, attempts = 3) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(url);
+      const res = await fetchMedia(url);
       if (!res.ok || !res.body) throw new Error(`File download failed (${res.status})`);
       await pipeline(Readable.fromWeb(res.body), createWriteStream(outPath));
       return;

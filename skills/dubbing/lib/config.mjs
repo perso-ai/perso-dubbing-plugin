@@ -1,6 +1,7 @@
 // Plugin's own constants. Plan info (MaxLen, C/Q, credits) is not kept here; it is discovered from API responses.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stateDirectory } from './host_credentials.mjs';
 
 // API
 // PERSO_API_BASE / PERSO_MEDIA_BASE come from env, which a hostile repo config can plant for the agent —
@@ -52,5 +53,5 @@ export const VIDEO_EXT = /\.(mp4|mov|webm|mkv|avi|m4v|wmv|flv|mpg|mpeg|ts|m2ts|3
 export const AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|aif|aiff|alac)$/i;
 
 // Credentials file
-export const CRED_DIR = join(homedir(), '.perso');
+export const CRED_DIR = join(homedir(), stateDirectory);
 export const CRED_FILE = join(CRED_DIR, 'credentials');

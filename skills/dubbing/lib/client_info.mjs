@@ -21,11 +21,12 @@ export function isHeadlessEnv(env = {DISPLAY: process.env.DISPLAY, WAYLAND_DISPL
   return has('SSH_CONNECTION') || has('SSH_TTY'); // macOS/BSD: only a remote session counts as headless
 }
 
-// The skill sits either at the package root (installed copy) or under <repo>/skills/dubbing — check both for package.json.
+// Standalone installs have package metadata. Directory installs carry just a Claude manifest.
 function readVersion() {
-  for (const dir of [ROOT, join(ROOT, '..', '..')]) {
+  const root = join(ROOT, '..', '..');
+  for (const path of [join(ROOT, 'package.json'), join(root, '.claude-plugin', 'plugin.json'), join(root, 'package.json')]) {
     try {
-      const v = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
+      const v = JSON.parse(readFileSync(path, 'utf8')).version;
       if (v) return v;
     } catch { /* try next */ }
   }

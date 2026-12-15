@@ -4,13 +4,13 @@
 
 This submission-branch notice incorporates operator confirmations supplied on October 29, 2026. It supplements the Perso Privacy Policy effective June 26, 2026 and Terms of Use effective October 22, 2026; it does not replace or amend them. The operator confirms that the product's common terms and retention/deletion rules also apply to API use.
 
-Client behavior below refers to the submission source version 0.8.16-claude.6. Service-operation statements identified as operator confirmations come from the operator's responses supplied for this review. They are not an independent inspection of cloud settings. Items not yet established are listed separately in [open operational items](REVIEW.md#open-operational-items).
+Client behavior below refers to the submission source version 0.8.16-claude.7. Service-operation statements identified as operator confirmations come from the operator's responses supplied for this review. They are not an independent inspection of cloud settings. Items not yet established are listed separately in [open operational items](REVIEW.md#open-operational-items).
 
 ## 1. Requested operations and data
 
 Dubbing, lip-sync, transcription and audio separation send selected media or source URLs to Perso services. Media may contain faces, voices or other personal information. Results and project metadata may be stored in the Perso workspace; local outputs and resume files may remain in the selected output directory. Use content and voices you have permission to process.
 
-Authenticated API requests use the configured Perso HTTPS API origin, by default https://api.perso.ai. The client checks the destination before attaching the API key and checks redirects before following them. Storage uploads and downloads can use URLs returned by the API. Requested service processing is separate from usage analytics.
+Authenticated API requests use the configured Perso HTTPS API origin, by default https://api.perso.ai. The client checks the destination before attaching the API key and checks redirects before following them. Storage uploads and project downloads can use signed HTTPS URLs returned by the API. The client does not attach the Perso API key to those storage requests. It rejects upload redirects and checks the HTTPS scheme and absence of embedded user credentials on every project download redirect. Requested service processing is separate from usage analytics.
 
 ## 2. Voice cloning, lip-sync and generation processing
 

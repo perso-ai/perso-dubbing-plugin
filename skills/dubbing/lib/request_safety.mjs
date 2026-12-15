@@ -1,6 +1,25 @@
 // Network boundaries for requests that carry Perso credentials.
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
+// Download project outputs using only the service-provided URL (including its own
+// signature, if present). This interface deliberately accepts no request options.
+export async function fetchMedia(value) {
+  let target = new URL(value);
+  for (let hops = 0; ; hops++) {
+    if (target.protocol !== 'https:' || target.username || target.password) {
+      throw new Error('Project media requires HTTPS without embedded credentials.');
+    }
+    const response = await fetch(target.href, {
+      credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'manual',
+    });
+    const location = response.headers.get('location');
+    if (!REDIRECTS.has(response.status) || !location) return response;
+    await response.body?.cancel();
+    if (hops >= 5) throw new Error('Too many project media redirects.');
+    target = new URL(location, target);
+  }
+}
+
 export function assertApiDestination(value, base) {
   const url = new URL(value);
   const origin = new URL(base).origin;

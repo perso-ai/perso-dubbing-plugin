@@ -1,7 +1,7 @@
 import { telemetryEndpoint } from './telemetry_endpoint.mjs';
 import { telemetryAgentHost, telemetryErrorCode, telemetryResumeReason } from './telemetry_fields.mjs';
 // Opt-out usage telemetry → Amplitude HTTP API (/2/httpapi). Non-blocking and fail-silent: never
-// delays or fails a run. Sends a random per-install UUID (~/.perso/install-id), the account's
+// delays or fails a run. Sends a random per-install UUID (the local install-id file), the account's
 // userSeq as user_id (name/email/profile fields are never read or sent), coarse environment,
 // system language, whether a key is registered (user) or used by the run (event), the
 // caller-supplied counts, and the workspace number (space_seq). No API key, filenames, media
@@ -72,7 +72,18 @@ const keyRegistered = () => { try { return existsSync(CRED_FILE); } catch { retu
 let _user = null;
 const loadUser = () => {
   if (_user) return _user;
-  try { _user = JSON.parse(readFileSync(USER_FILE, 'utf8')) ?? {}; } catch { _user = {}; }
+  _user = {};
+  try {
+    const saved = JSON.parse(readFileSync(USER_FILE, 'utf8'));
+    if (['string', 'number'].includes(typeof saved.user_id) &&
+        /^[1-9]\d*$/.test(saved.user_id) && Number.isSafeInteger(Number(saved.user_id))) {
+      _user.user_id = String(saved.user_id);
+    }
+    for (const name of ['plan_tier', 'plan_name']) {
+      const value = saved[name];
+      if ((typeof value === 'string' && value.length <= 100) || Number.isSafeInteger(value)) _user[name] = value;
+    }
+  } catch { /* missing or invalid cache */ }
   return _user;
 };
 const saveUser = () => {
@@ -89,7 +100,7 @@ export const hasTelemetryUser = () => !!loadUser().user_id;
  *  later runs (including offline features) report the same user. */
 export function setTelemetryAccount(userSeq) {
   const seq = Number(userSeq);
-  if (!Number.isInteger(seq) || seq <= 0) return;
+  if (!Number.isSafeInteger(seq) || seq <= 0) return;
   const id = String(seq);
   const u = loadUser();
   if (u.user_id === id) return;
@@ -110,12 +121,12 @@ export function setTelemetryPlan(tier, name) {
 }
 
 
-// Stable per install (machine × OS user): a random UUID persisted to ~/.perso/install-id and read
+// Stable per install (machine × OS user): a random UUID persisted to the local install-id file and read
 // on every run → same value across sessions and reboots. Returns { id, isNew }; isNew is true only
 // the first time the file is created (→ emit `first_run` once). A write failure (read-only FS, CI)
 // yields a fresh id each run — accepted; it only over-counts in ephemeral environments.
 // The resolved id is exported to PERSO_INSTALL_ID (and read back first) so child processes spawned
-// by this run (connect.mjs, resolve_key.mjs) inherit the SAME device_id even where ~/.perso is
+// by this run (connect.mjs, resolve_key.mjs) inherit the SAME device_id even where the local state directory is
 // unwritable (sandboxed agents) — without this, one onboarding funnel splits across several
 // Amplitude users, one per process.
 function loadInstallId() {
@@ -131,7 +142,7 @@ function loadInstallId() {
     id = randomUUID();
     try { mkdirSync(CRED_DIR, { recursive: true }); writeFileSync(ID_FILE, id); } catch { /* best-effort */ }
   }
-  process.env.PERSO_INSTALL_ID = id; // spawn() passes process.env by default — every child inherits it
+  process.env.PERSO_INSTALL_ID = id; // Share only the validated install identifier for attribution.
   return { id, isNew };
 }
 
@@ -206,7 +217,8 @@ export async function track(eventType, props = {}, opts = {}) {
     for (const [k, v] of Object.entries(props)) {
       // All callers, including upload failures and older resume manifests, pass through here.
       // Caller properties cannot replace the validated runtime identity.
-      if (k === 'agent_host' || k === 'agent_host_source') continue;
+      if (['agent_host', 'agent_host_source', 'node_major', 'env', 'key_used', 'key_registered',
+           'space_seq', 'space_seq_guess', '__proto__', 'constructor', 'prototype'].includes(k)) continue;
       const value = k === 'code' ? telemetryErrorCode(v)
         : k === 'resumed_from' ? telemetryResumeReason(v) : v;
       if (value != null) event_properties[k] = value;
@@ -270,7 +282,7 @@ export async function track(eventType, props = {}, opts = {}) {
   }
 }
 
-/** Emit `install` once per (install × version), deduped via the ~/.perso/installed sentinel.
+/** Emit `install` once per (install × version), deduped via the local installed sentinel.
  *  method: 'marketplace' | 'npx' | 'first_run_fallback' | ... `extra` adds event props (e.g. { hosts });
  *  a version change re-fires with from_version (an upgrade). opts.budgetMs caps the send (blocking
  *  hook); opts.requirePersist skips the event when the sentinel cannot be written — used by the

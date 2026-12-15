@@ -45,4 +45,3 @@ export function headlessKeyHelp() {
     `       ! node "${self}" --import "<that file>"`,
   ].join('\n');
 }
-

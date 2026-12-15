@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Resolve API key (env override → local file → onboarding help).
+// Resolve API key (host-specific override if supported → local file → onboarding help).
 // The raw key is never written to stdout. The CLI (--check) only shows a masked form.
-import { readFileSync, writeFileSync, unlinkSync, existsSync, realpathSync, mkdirSync, chmodSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, realpathSync, mkdirSync, chmodSync, writeSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { CRED_DIR, CRED_FILE } from '../lib/config.mjs';
 import { maskKey } from '../lib/mask.mjs';
+import { overrideKey, configuredKey } from '../lib/host_credentials.mjs';
 
 const isWindows = process.platform === 'win32';
 
@@ -39,30 +40,33 @@ function readStoredKey() {
 }
 export function resolveKey() {
   if (_cachedKey) return _cachedKey;
-  if (process.env.XP_API_KEY) return (_cachedKey = process.env.XP_API_KEY.trim());
-  return (_cachedKey = readStoredKey());
+  return (_cachedKey = overrideKey() ?? readStoredKey());
 }
 
 /**
  * Preload the key for long-running processes (dubbing/resume). At startup (before async), it finishes
- * DPAPI decryption in a **clean child process** and passes the result via the XP_API_KEY env var. This avoids
+ * DPAPI decryption in a clean child process and caches the result in memory. This avoids
  * the Windows Node libuv (async.c) crash that occurs when the main process calls powershell.exe
  * synchronously itself. The key is passed only through a pipe (never printed).
  * Failures are ignored — falls back to the existing path (resolveKey decrypts directly).
  */
 export function preloadKeyEnv() {
-  if (process.env.XP_API_KEY) return;     // not needed if already in env
+  if (_cachedKey || overrideKey()) return;
   if (!isWindows) return;                 // non-Windows reads the plaintext file directly (no powershell)
   if (!existsSync(CRED_FILE)) return;      // if there's no key, the gate handles it
   try {
     const self = fileURLToPath(import.meta.url);
-    const key = execFileSync(process.execPath, [self, '--export'], {
+    const result = spawnSync(process.execPath, [self, '--read-dpapi'], {
       encoding: 'utf8',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, PERSO_KEY_EXPORT: '1' }, // internal-call marker
-    }).replace(/\r?\n$/, '');
-    if (key) process.env.XP_API_KEY = key;
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+      env: {
+        SystemRoot: process.env.SystemRoot, USERPROFILE: process.env.USERPROFILE,
+        PATH: process.env.PATH, APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA,
+        TEMP: process.env.TEMP, TMP: process.env.TMP, PSModulePath: process.env.PSModulePath,
+      },
+    });
+    if (result.status === 0 && result.output?.[3]) _cachedKey = result.output[3].trim();
   } catch { /* fallback: resolveKey decrypts directly */ }
 }
 
@@ -96,7 +100,7 @@ export function storeKey(key, { silent = false } = {}) {
 
 /** The host supplies this option only after the user enters it in plugin configuration.
  * Explicit opt-in to the existing local key store; an absent/empty option changes nothing. */
-export function syncConfiguredKey(value = process.env.CLAUDE_PLUGIN_OPTION_PERSO_API_KEY) {
+export function syncConfiguredKey(value = configuredKey()) {
   const key = value?.trim();
   if (!key) return false;
   storeKey(key, { silent: true });
@@ -170,7 +174,7 @@ function openInEditor(path) {
 /** Create an empty key file and watch it — when the user pastes the key and saves, it auto-detects → encrypts and saves → deletes the file. No TTY needed. */
 export function watchKey(file) {
   const path = file || keyFilePath();
-  if (!existsSync(path)) writeFileSync(path, '');
+  if (!existsSync(path)) writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
   openInEditor(path); // auto-open in the OS default editor (Notepad, etc.)
   console.log('An editor will open. Paste only the API key and save (Ctrl+S / Cmd+S) — it registers automatically.');
   console.log(`(If it doesn't open, open this file yourself): ${path}`);
@@ -198,10 +202,12 @@ const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync
 if (isMain) {
   const argv = process.argv.slice(2);
   if (argv[0] === '--export') {
-    // internal only: print the key only when preloadKeyEnv captures it via a pipe (avoids accidental chat exposure)
-    if (process.env.PERSO_KEY_EXPORT !== '1') { console.error('--export is internal only.'); process.exit(1); }
-    const key = resolveKey();
-    if (key) process.stdout.write(key);
+    console.error('Credential export is not supported.');
+    process.exit(1);
+  } else if (argv[0] === '--read-dpapi') {
+    if (!isWindows) process.exit(1);
+    const key = readStoredKey();
+    if (key) writeSync(3, key);
     process.exit(key ? 0 : 2);
   } else if (argv[0] === '--watch') {
     watchKey(argv[1]);

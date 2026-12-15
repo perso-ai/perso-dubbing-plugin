@@ -16,6 +16,7 @@ import { realpathSync } from 'node:fs';
 import { preloadKeyEnv } from '../../dubbing/scripts/resolve_key.mjs';
 import { ExitCode, UsageError, friendlyError, errorClass, ensureKey } from '../../dubbing/lib/gates.mjs';
 import { get } from '../../dubbing/lib/http_client.mjs';
+import { fetchMedia } from '../../dubbing/lib/request_safety.mjs';
 import { findSpaceForProject } from '../../dubbing/lib/space.mjs';
 import { downloadAudioScript } from '../../dubbing/lib/api_adapter.mjs';
 import { probe } from '../../dubbing/lib/ffmpeg.mjs';
@@ -110,7 +111,7 @@ async function fetchTimestamps(seq, spaceSeq, tmp) {
 }
 
 async function streamToFile(url, out) {
-  const r = await fetch(url);
+  const r = await fetchMedia(url);
   if (!r.ok || !r.body) throw new Error(`Download failed (${r.status}) for ${url}`);
   await pipeline(Readable.fromWeb(r.body), createWriteStream(out));
   return out;
