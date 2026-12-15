@@ -4,7 +4,7 @@
 
 This submission-branch notice incorporates operator confirmations supplied on October 29, 2026. It supplements the Perso Privacy Policy effective June 26, 2026 and Terms of Use effective October 22, 2026; it does not replace or amend them. The operator confirms that the product's common terms and retention/deletion rules also apply to API use.
 
-Client behavior below refers to the submission source version 0.8.16-claude.7. Service-operation statements identified as operator confirmations come from the operator's responses supplied for this review. They are not an independent inspection of cloud settings. Items not yet established are listed separately in [open operational items](REVIEW.md#open-operational-items).
+Client behavior below refers to the submission source version 0.8.16-claude.8. Service-operation statements identified as operator confirmations come from the operator's responses supplied for this review. They are not an independent inspection of cloud settings. Items not yet established are listed separately in [open operational items](REVIEW.md#open-operational-items).
 
 ## 1. Requested operations and data
 
@@ -30,7 +30,7 @@ Local state can also include installation/account identifiers, workspace and pla
 
 ## 4. Analytics and attribution
 
-Analytics are enabled by default. Events are sent to Amplitude at https://api2.amplitude.com/2/httpapi. Supported overrides are the corresponding EU Amplitude endpoint or an explicitly configured loopback test collector. Analytics requests do not follow redirects. The fixed publisher-owned Amplitude ingestion key is public and separate from the Perso API credential; this submission build does not read a user-supplied Amplitude key.
+Analytics are enabled by default. Events are sent to Amplitude at https://api2.amplitude.com/2/httpapi. The EU Amplitude endpoint is also supported. Local collectors are disabled. The installation ID is generated locally and kept separate from other Perso clients. Analytics requests do not follow redirects. The fixed publisher-owned Amplitude ingestion key is public and separate from the Perso API credential; this submission build does not read a user-supplied Amplitude key.
 
 Event fields can include a random installation ID, account userSeq when resolved, workspace ID, plan, application/agent version, OS, locale-derived language/country, operation type, media duration, selected options, outcome and error category. These identifiers can link activity and are not described as anonymous. The telemetry implementation is intended to exclude Perso API keys, media content, filenames, subtitle text and email addresses. Requested Perso service operations may still process such data.
 

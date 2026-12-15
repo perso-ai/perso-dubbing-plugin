@@ -1,4 +1,4 @@
-import { telemetryEndpoint } from './telemetry_endpoint.mjs';
+import { endpoint as ENDPOINT, installationHint, shareInstallationId, workspaceHint, localeHint } from './telemetry_settings.mjs';
 import { telemetryAgentHost, telemetryErrorCode, telemetryResumeReason } from './telemetry_fields.mjs';
 // Opt-out usage telemetry → Amplitude HTTP API (/2/httpapi). Non-blocking and fail-silent: never
 // delays or fails a run. Sends a random per-install UUID (the local install-id file), the account's
@@ -17,8 +17,6 @@ import { readWebAttribution } from './web_attribution.mjs';
 // Write-only ingestion (project API) key. Public by design — it can only SEND events, never read
 // data; exposure in the repo allows spoofing at worst, not data access. The submission build uses only this publisher-owned project, never a key from the user environment.
 const API_KEY = 'd795c0c0328160be4d7df3365eb0c05e';
-// Destinations are validated by telemetryEndpoint; the default is the publisher's US collector.
-const ENDPOINT = telemetryEndpoint(process.env.PERSO_AMPLITUDE_URL);
 // 8s absorbs a cold DNS+TLS handshake on slow links (the first event of a run was the most dropped).
 const TIMEOUT_MS = 8000; // per attempt
 const MAX_ATTEMPTS = 3;
@@ -48,8 +46,8 @@ const TOP_GEO = (() => {
   try {
     let loc = new Intl.DateTimeFormat().resolvedOptions().locale || '';
     // ICU falls back to 'en-US' when it cannot resolve the OS locale → prefer the POSIX locale hint in that case.
-    const localeHint = (process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || '').split(/[.@]/)[0].replace('_', '-');
-    if ((!loc || loc === 'en-US') && localeHint && !/^(C|POSIX)$/i.test(localeHint)) loc = localeHint;
+    const hint = localeHint();
+    if ((!loc || loc === 'en-US') && hint && !/^(C|POSIX)$/i.test(hint)) loc = hint;
     if (loc) {
       const l = new Intl.Locale(loc);
       top.language = l.language;                                // 'ko'
@@ -125,13 +123,10 @@ export function setTelemetryPlan(tier, name) {
 // on every run → same value across sessions and reboots. Returns { id, isNew }; isNew is true only
 // the first time the file is created (→ emit `first_run` once). A write failure (read-only FS, CI)
 // yields a fresh id each run — accepted; it only over-counts in ephemeral environments.
-// The resolved id is exported to PERSO_INSTALL_ID (and read back first) so child processes spawned
-// by this run (connect.mjs, resolve_key.mjs) inherit the SAME device_id even where the local state directory is
-// unwritable (sandboxed agents) — without this, one onboarding funnel splits across several
-// Amplitude users, one per process.
+// Only the standalone distribution can share an identifier with child processes.
 function loadInstallId() {
-  const inherited = (process.env.PERSO_INSTALL_ID || '').trim();
-  if (INSTALL_ID_PATTERN.test(inherited)) return { id: inherited, isNew: false };
+  const inherited = installationHint();
+  if (inherited && INSTALL_ID_PATTERN.test(inherited)) return { id: inherited, isNew: false };
   let id = null;
   try {
     const savedId = readFileSync(ID_FILE, 'utf8').trim();
@@ -142,7 +137,7 @@ function loadInstallId() {
     id = randomUUID();
     try { mkdirSync(CRED_DIR, { recursive: true }); writeFileSync(ID_FILE, id); } catch { /* best-effort */ }
   }
-  process.env.PERSO_INSTALL_ID = id; // Share only the validated install identifier for attribution.
+  shareInstallationId?.(id);
   return { id, isNew };
 }
 
@@ -156,9 +151,8 @@ export function telemetryDeviceId() {
   try { return installId().id; } catch { return null; }
 }
 
-// Which agent runs this — known host markers and install path by default (client_info), overridable by a worker's
-// `--host` self-report. `agent_host_source` ('env'|'path'|'self'|'none') is sent so analysis can
-// weight self-reported values (a model may not know its own harness) against detected ones.
+// Report a known host label and how it was determined. A validated --host
+// argument takes precedence over the automatically detected label.
 let _agentHost = AGENT_HOST;
 let _agentHostSource = AGENT_HOST_SOURCE;
 export function setAgentHost(host) {
@@ -167,7 +161,7 @@ export function setAgentHost(host) {
 }
 
 const SPACE_FILE = join(CRED_DIR, 'last-space');
-const validSeq = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
+const validSeq = (v) => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : null; };
 
 // Workspace attached to every event once known.
 let _spaceSeq = null;
@@ -188,7 +182,7 @@ export function setTelemetrySpace(seq) {
  *  as setTelemetrySpace confirms the real one. Safe to call repeatedly. */
 export function primeTelemetrySpace(hint) {
   if (_spaceSource === 'confirmed') return;
-  const exact = validSeq(hint) ?? validSeq(process.env.PERSO_SPACE_SEQ);
+  const exact = validSeq(hint) ?? validSeq(workspaceHint());
   if (exact != null) { _spaceSeq = exact; _spaceSource = 'hint'; return; }
   if (_spaceSeq != null) return;
   try {

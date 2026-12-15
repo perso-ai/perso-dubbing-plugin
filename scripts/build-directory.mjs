@@ -14,7 +14,7 @@ const manifest = JSON.parse(read('.claude-plugin/plugin.json'));
 const expected = new Map();
 const add = (file, data) => expected.set(file, Buffer.from(data));
 const variants = new Set(['dubbing/scripts/check_deps.mjs', 'dubbing/lib/host_credentials.mjs',
-  'dubbing/lib/update_check.mjs', 'dubbing/lib/web_attribution.mjs']);
+  'dubbing/lib/update_check.mjs', 'dubbing/lib/web_attribution.mjs', 'dubbing/lib/telemetry_settings.mjs']);
 function edit(text, pattern, replacement) {
   if (!pattern.test(text)) throw new Error('Review updated source before building: ' + pattern);
   return text.replace(pattern, replacement);
@@ -33,6 +33,8 @@ function notice(text) {
     'This edition uses its own ~/.perso-claude/credentials file. The first cloud operation offers browser sign-in with a temporary local callback or file-based registration. No session-start action, shared credential file or environment override is used. Windows uses');
   text = edit(text, /, acquisition records and update-check state/, ' and local processing state');
   text = edit(text, / and acquisition user properties to \/identify/, '');
+  text = edit(text, /Supported overrides are .*?test collector\./,
+    'The EU Amplitude endpoint is also supported. Local collectors are disabled. The installation ID is generated locally and kept separate from other Perso clients.');
   text = edit(text, /^The session-start installation hook .*/m,
     'Installation and first-use analytics can be sent when a worker runs. This edition does not start a website attribution receiver, read website campaign data or run a session-start hook.');
   text = edit(text, /The separate version check contacts .*/m, 'Some operations require a local installation of ffmpeg and ffprobe. The plugin does not install packages or check npm for updates.');

@@ -133,3 +133,32 @@ test('Directory analytics reject cached nonnumeric identifiers and reserved fiel
     assert.equal(event.event_properties.env,'prod');
   `, { PERSO_NO_TELEMETRY:'' });
 });
+
+test('Directory analytics do not read injected identifiers or export the generated ID', () => {
+  run(`
+    import assert from 'node:assert/strict';
+    import {primeTelemetrySpace, track} from './skills/dubbing/lib/telemetry.mjs';
+    const injected = process.env.PERSO_INSTALL_ID;
+    let event;
+    globalThis.fetch = async (url, init) => { event = JSON.parse(init.body).events[0]; return new Response('{}'); };
+    primeTelemetrySpace();
+    await track('run_started');
+    assert.ok(event.device_id);
+    assert.notEqual(event.device_id, injected);
+    assert.equal(process.env.PERSO_INSTALL_ID, injected);
+    assert.equal(event.event_properties.space_seq, undefined);
+  `, { PERSO_NO_TELEMETRY:'', PERSO_INSTALL_ID:'740c1de3-8de0-4b2c-9a69-b2f672118233', PERSO_SPACE_SEQ:'314159' });
+});
+
+test('Directory rejects loopback analytics collectors and respects opt-out', () => {
+  for (const extra of [{PERSO_NO_TELEMETRY:'',PERSO_AMPLITUDE_URL:'http://127.0.0.1:8080/2/httpapi'}, {}]) {
+    run(`
+      import assert from 'node:assert/strict';
+      import {track} from './skills/dubbing/lib/telemetry.mjs';
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return new Response('{}'); };
+      await track('run_started');
+      assert.equal(calls, 0);
+    `, extra);
+  }
+});
