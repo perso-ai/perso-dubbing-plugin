@@ -143,12 +143,14 @@ function parseArgs(argv) {
 async function validateLanguages(targets, source, { ttsModel = null, explicit = false } = {}) {
   const index = await getLanguageIndex();
   if (!index.size) return { targets, source, modelless: [] };
-  const reject = (field, token, hint) => {
+  const reject = (field, languageCode, hint) => {
     track('lang_invalid', { field });
-    const options = languageOptions(index, token); // known code, unknown tag → that language's options
+    const options = languageOptions(index, languageCode); // known code, unknown tag → that language's options
+    // Do not echo arbitrary strings pasted into the language option in a terminal or chat.
+    const displayCode = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(languageCode) ? languageCode : '[invalid language code]';
     console.error(options
-      ? `Unsupported ${field} language: "${token}"${hint}\n${options}`
-      : `Unsupported ${field} language code: "${token}"${hint}\nSupported: ${supportedSummary(index)}`);
+      ? `Unsupported ${field} language: "${displayCode}"${hint}\n${options}`
+      : `Unsupported ${field} language code: "${displayCode}"${hint}\nSupported: ${supportedSummary(index)}`);
     throw new ExitCode(1);
   };
   const entries = targets.map((t) => resolveLanguage(index, t) ?? reject('target', t, ''));

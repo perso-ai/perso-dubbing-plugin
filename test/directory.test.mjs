@@ -162,3 +162,16 @@ test('Directory rejects loopback analytics collectors and respects opt-out', () 
     `, extra);
   }
 });
+
+test('language options keep regional variants and default aliases', async () => {
+  const {languageIndex, resolveLanguage, languageOptions} = await import('../directory/skills/dubbing/lib/languages.mjs');
+  const index = languageIndex([
+    {code:'en', name:'English (US)', languageTag:'default'},
+    {code:'en', name:'English (UK)', languageTag:'en-GB'},
+  ]);
+  assert.equal(resolveLanguage(index, 'en-US').token, 'en');
+  assert.equal(resolveLanguage(index, 'EN-gb').token, 'en-GB');
+  assert.equal(resolveLanguage(index, 'en-ZZ'), null);
+  assert.match(languageOptions(index, 'en-ZZ'), /en-GB/);
+  assert.equal(languageOptions(index, 'synthetic-untrusted'), null);
+});
