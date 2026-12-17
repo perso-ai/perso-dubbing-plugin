@@ -4,8 +4,8 @@
   "groupings": [
     {
       "title": "Perso AI Video",
-      "description": "Dub, subtitle, and clip any video right from your coding agent — Claude, Codex, Cursor, Antigravity.",
-      "skills": ["dubbing", "srt", "clip"]
+      "description": "Dub, subtitle, clip any video, and voice any script right from your coding agent — Claude, Codex, Cursor, Antigravity.",
+      "skills": ["dubbing", "srt", "clip", "tts"]
     }
   ]
 }

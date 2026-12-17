@@ -2,9 +2,9 @@
 //  - Local file       → use as-is after existence check
 //  - Direct media URL → download to a local temp file, then merge into the flow
 //  - Platform URL (YouTube·TikTok·Drive·Vimeo) → delegate to the API external flow (no download)
-import { stat, readdir } from 'node:fs/promises';
+import { stat, readdir, readFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, basename, dirname, extname, resolve, isAbsolute } from 'node:path';
 import { makeTempDir } from './tmp.mjs';
 import { VIDEO_EXT, AUDIO_EXT } from './config.mjs';
 import { Readable } from 'node:stream';
@@ -38,13 +38,35 @@ async function expandOne(value, recursive) {
   } catch {
     throw new Error(`Path not found: ${value}`);
   }
-  if (st.isFile()) return [await prepareInput(value)];
+  if (st.isFile()) {
+    const tts = await readTtsResult(value);
+    if (tts?.audio) return [{ ...(await prepareInput(tts.audio)), tts }];
+    if (TTS_STATE.test(value)) throw new Error(`The speech for ${basename(value)} has not been made yet. Finish it with /tts first.`);
+    return [await prepareInput(value)];
+  }
   if (st.isDirectory()) {
     const files = await listVideos(value, recursive);
     if (!files.length) throw new Error(`No media files in folder: ${value}`);
     return files.map((f) => ({ source: 'local', localPath: f, originalName: basename(f), folderInput: true }));
   }
   throw new Error(`Unsupported input: ${value}`);
+}
+
+// A /tts result handed to dubbing: its <stem>.tts.json state file, or the audio file it built (the
+// state file sits beside it). Gives the audio path, the text's language (a dubbing source hint), and
+// whether edits were made after the audio was last built (stale → ask before dubbing old audio).
+const TTS_STATE = /\.tts\.json$/i;
+export async function readTtsResult(path) {
+  const statePath = TTS_STATE.test(path) ? path : join(dirname(path), `${basename(path, extname(path))}.tts.json`);
+  let state;
+  try { state = JSON.parse(await readFile(statePath, 'utf8')); } catch { return null; }
+  if (state?.kind !== 'tts' || !state.output) return null;
+  const candidates = [isAbsolute(state.output) ? state.output : resolve(dirname(statePath), state.output), join(dirname(statePath), basename(state.output))];
+  let audio = null;
+  for (const c of candidates) { if (await stat(c).then((x) => x.isFile(), () => false)) { audio = c; break; } }
+  if (!TTS_STATE.test(path) && (!audio || resolve(audio) !== resolve(path))) return null; // an unrelated file that shares the stem
+  const stale = !!state.editedAt && (!state.updatedAt || state.editedAt > state.updatedAt);
+  return { audio, lang: state.lang ?? null, stale, statePath: resolve(statePath), title: state.title ?? null };
 }
 
 async function listVideos(dir, recursive) {
