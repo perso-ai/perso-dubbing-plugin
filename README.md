@@ -121,7 +121,7 @@ Splits a video or audio into clean tracks: the voice and the background. With se
 
 ## Text-to-speech
 
-Paste text in chat or hand over a script (.txt, .md, or an SRT whose timing is dropped) and get one audio file back. Ask what voices exist to hear previews, pick one by name, or use your own saved voice. Change a sentence, a voice, or add and remove lines afterwards: only the sentences that changed are generated again.
+Paste text in chat or hand over a script (any text file, including Markdown, HTML, or an SRT whose timing is dropped; for PDF or Word files the agent pulls out the text) and get one audio file back. Ask what voices exist to hear previews, pick one by name, or use your own saved voice. Change a sentence, a voice, or add and remove lines afterwards: only the sentences that changed are generated again.
 
 <br>
 

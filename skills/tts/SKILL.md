@@ -24,10 +24,10 @@ Reads text aloud with Perso AI TTS and hands back one audio file. The text is sp
 
 ```
 node scripts/tts.mjs --text "<text>" --lang ko [--voice "<name>"] [--out <folder|file.mp3>]
-node scripts/tts.mjs --file "<script.txt|.md|.srt|.vtt>" --lang en [--voice "<name>"]
+node scripts/tts.mjs --file "<script file>" --lang en [--voice "<name>"]
 ```
 
-**From a file** — `.txt`, `.md`, `.srt`, `.vtt` are read directly (subtitle numbers and timing are dropped; each cue's text is kept in order). Any other format (`.docx`, `.pdf`, `.hwp`, `.pptx`, …) prints `[text-needed]`: read the text out of the file yourself, save it as a UTF-8 `.txt`, and re-run with the `--title`/`--out` the line suggests so the audio is named after the original and lands next to it. Extract the readable body only (no page numbers, headers/footers, tables of contents).
+**From a file** — pass any file with `--file`; the worker decides by its content. Plain text of any extension (`.txt`, `.md`, `.srt`, `.vtt`, `.html`, `.log`, …, UTF-8 or UTF-16) is read directly: subtitle numbers and timing are dropped (each cue's text kept in order), Markdown and HTML markup removed. Documents (`.pdf`, `.docx`, `.hwp`, `.pptx`, …), data files (`.json`, `.csv`, …) and text in another encoding print `[text-needed]`: read the text out of the file yourself, save it as a UTF-8 `.txt`, and re-run with the `--title`/`--out` the line suggests so the audio is named after the original and lands next to it. Extract the readable body only (no page numbers, headers/footers, tables of contents).
 
 **Save location** — next to the source file, or the current folder for chat text; `--out` takes a folder or a `.mp3`/`.wav` path. Same policy as `/dubbing`: don't ask; a folder the user named earlier in the session keeps applying.
 

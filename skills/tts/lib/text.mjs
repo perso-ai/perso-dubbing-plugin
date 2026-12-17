@@ -11,11 +11,15 @@ export const MAX_SENTENCE_CHARS = 1000;
 export const charCount = (s) => [...String(s ?? '').normalize('NFC')].length;
 
 const SUBTITLE_EXT = new Set(['.srt', '.vtt']);
-const TEXT_EXT = new Set(['.txt', '.text', '.md', '.markdown', '']);
+const MARKDOWN_EXT = new Set(['.md', '.markdown']);
+const HTML_EXT = new Set(['.html', '.htm', '.xhtml']);
+// Text, but data or markup whose readable part only the agent can pick (keys, columns, code) — never
+// read aloud as is.
+const STRUCTURED_EXT = new Set(['.json', '.jsonl', '.csv', '.tsv', '.xml', '.yaml', '.yml', '.toml', '.rtf', '.ipynb', '.tex']);
 
 export class UnsupportedTextFileError extends Error {
   constructor(ext) {
-    super(`Cannot read text from a ${ext || 'extension-less'} file directly.`);
+    super(`Cannot read text from this ${ext || 'extension-less'} file directly.`);
     this.name = 'UnsupportedTextFileError';
     this.ext = ext;
   }
@@ -56,15 +60,46 @@ export function markdownToText(raw) {
     .replace(/`([^`]+)`/g, '$1');
 }
 
-// Read a text-bearing file. Formats that need a parser (docx, pdf, hwp, …) are refused — the agent
-// reads those itself and hands the worker plain text.
+// Bytes → text when the file is plain text, else null. Decided by content, not extension: UTF-8
+// (with or without BOM) or UTF-16 with a BOM; a NUL byte, a known binary header (PDF, ZIP-based
+// Office files, OLE .doc/.hwp) or invalid UTF-8 means a document the agent has to read itself.
+export function decodeText(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
+  const head = buf.subarray(0, 8).toString('latin1');
+  if (head.startsWith('%PDF') || head.startsWith('PK\x03\x04') || head.startsWith('\xd0\xcf\x11\xe0') || head.startsWith('{\\rtf')) return null;
+  if (buf.subarray(0, 65536).includes(0)) return null;
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, ''); } catch { return null; }
+}
+
+// HTML → its visible text: scripts, styles and tags dropped, block ends kept as line breaks.
+export function htmlToText(raw) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return String(raw)
+    .replace(/<(script|style|noscript|template|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/blockquote|\/section|\/article)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+      if (e[0] === '#') { const n = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1)); return Number.isFinite(n) ? String.fromCodePoint(n) : m; }
+      return named[e.toLowerCase()] ?? m;
+    })
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n');
+}
+
+// Read a text-bearing file: any plain-text file whatever its extension (subtitles lose their timing,
+// Markdown and HTML their markup). Binary documents (pdf, docx, hwp, …) and data/markup formats are
+// refused — the agent reads those itself and hands the worker plain text.
 export function readTextFile(path) {
   const ext = extname(path).toLowerCase();
-  if (!SUBTITLE_EXT.has(ext) && !TEXT_EXT.has(ext)) throw new UnsupportedTextFileError(ext);
-  const raw = readFileSync(path, 'utf8');
+  if (STRUCTURED_EXT.has(ext)) throw new UnsupportedTextFileError(ext);
+  const raw = decodeText(readFileSync(path));
+  if (raw == null) throw new UnsupportedTextFileError(ext);
   if (SUBTITLE_EXT.has(ext)) return subtitleToText(raw);
-  if (ext === '.md' || ext === '.markdown') return markdownToText(raw);
-  return raw.replace(/^﻿/, '');
+  if (MARKDOWN_EXT.has(ext)) return markdownToText(raw);
+  if (HTML_EXT.has(ext) || (!ext && /^\s*<(!doctype html|html)\b/i.test(raw))) return htmlToText(raw);
+  return raw;
 }
 
 // Sentence segmentation: every line break is a boundary, then ICU sentence rules inside each line.

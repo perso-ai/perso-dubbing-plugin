@@ -36,7 +36,7 @@ const GEN_IDLE_MS = 10 * 60_000; // no generation progress for this long → sto
 
 const USAGE = [
   'Usage: node scripts/tts.mjs --text "<text>" [--voice "<name>"] [--lang ko] [--title "<title>"] [--out <folder|file.mp3>] [--format mp3|wav] [--space "<name>"]',
-  '       node scripts/tts.mjs --file "<script.txt|.md|.srt|.vtt>" [same options]',
+  '       node scripts/tts.mjs --file "<any plain-text file: .txt, .md, .srt, .vtt, .html, …>" [same options]',
   '       node scripts/tts.mjs --project "<x.tts.json>" --list',
   '       node scripts/tts.mjs --project "<x.tts.json>" --at <N> [--match "<words>"] --set-text "<new text>"',
   '       node scripts/tts.mjs --project "<x.tts.json>" --at <N> [--match "<words>"] --replace "<old>" --with "<new>"',
@@ -405,7 +405,7 @@ async function runNew(args) {
     try { text = readTextFile(args.file); } catch (e) {
       if (e instanceof UnsupportedTextFileError) {
         track('tts_text_needed', { file_ext: extname(args.file).slice(1).toLowerCase() || null });
-        console.log(`[text-needed] This worker reads .txt/.md/.srt/.vtt only. Read the text out of "${basename(args.file)}" yourself, save it as a UTF-8 .txt and pass that with --file, adding --title "${basename(args.file, extname(args.file))}" --out "${dirname(resolve(args.file))}" so the audio lands next to the original.`);
+        console.log(`[text-needed] This file is not plain text the worker can read aloud as is (a document such as pdf/docx/hwp, or data such as json/csv). Read the text to be spoken out of "${basename(args.file)}" yourself, save it as a UTF-8 .txt and pass that with --file, adding --title "${basename(args.file, extname(args.file))}" --out "${dirname(resolve(args.file))}" so the audio lands next to the original.`);
         throw new ExitCode(0);
       }
       throw e;
