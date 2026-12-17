@@ -1,7 +1,7 @@
 {
   "name": "perso-dubbing",
   "version": "0.8.18",
-  "description": "Perso AI video auto-dubbing agent skill — dubbing, lip-sync, audio separation, SRT subtitle extraction & translation (Claude Code / Codex / Cursor / Antigravity)",
+  "description": "Perso AI video auto-dubbing agent skill — dubbing, lip-sync, audio separation, SRT subtitle extraction & translation, text-to-speech (Claude Code / Codex / Cursor / Antigravity / any Agent Skills agent)",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -33,6 +33,8 @@
     "srt",
     "subtitles",
     "speech-to-text",
+    "text-to-speech",
+    "tts",
     "perso-ai",
     "claude-code",
     "codex",
@@ -51,6 +53,7 @@
     "split": "node skills/dubbing/scripts/probe_split.mjs",
     "dub": "node skills/dubbing/scripts/dubbing.mjs",
     "srt": "node skills/srt/scripts/srt.mjs",
+    "tts": "node skills/tts/scripts/tts.mjs",
     "install:skill": "node scripts/install.mjs"
   }
 }

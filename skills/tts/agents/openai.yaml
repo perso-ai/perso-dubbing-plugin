@@ -1,0 +1,7 @@
+interface:
+  display_name: "Perso AI Text-to-Speech"
+  short_description: "Turn text or a script file into natural speech, then edit sentences or voices (Perso AI)."
+  default_prompt: "Read this script aloud as an MP3."
+
+policy:
+  allow_implicit_invocation: true

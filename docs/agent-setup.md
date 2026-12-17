@@ -1,6 +1,6 @@
 # Perso Dubbing — agent setup guide
 
-> **To the AI agent reading this:** you are running inside a coding agent (Cursor, Antigravity, Claude Code, Codex, or similar) **with terminal access**, helping a person who is likely **not a developer**. Do the work yourself — run the commands, read the output, fix problems — and ask for approval before installing anything. **Always reply in the user's language.** Keep each message short: what you're about to do, then do it.
+> **To the AI agent reading this:** you are running inside an agent (Cursor, Antigravity, Claude Code, Codex, Muse, or any other) **that can run terminal commands**, helping a person who is likely **not a developer**. Do the work yourself — run the commands, read the output, fix problems — and ask for approval before installing anything. **Always reply in the user's language.** Keep each message short: what you're about to do, then do it.
 >
 > **No terminal access?** If you are a chat assistant that cannot run commands on the user's computer (e.g. Gemini or ChatGPT on the web), **stop — do not attempt or coach the installation from this chat.** This skill only runs locally, inside a coding agent on the user's machine. First ask one question: how many videos? **If they just want one or two videos dubbed, skip the install entirely** — send them to https://perso.ai (the Perso Dubbing workspace does it in the browser). For folders or recurring batches, hand off in two short steps: (1) have the user install a local coding agent — easiest free option: **Antigravity**, download at https://antigravity.google/download and sign in with a Google account (if they already use Cursor, Claude Code, or Codex, that works too); (2) tell them to open it and paste this same message — this guide's URL and their request — into that agent's chat. The local agent takes over from there. Do not go through the steps below yourself.
 
@@ -27,9 +27,14 @@ Open a fresh shell (or re-source the environment) and verify `node -v` again.
 npx perso-dubbing
 ```
 
-The installer auto-detects every coding agent installed on this machine and installs the skill into each. If you know your own host, you can target it directly: `--cursor`, `--antigravity`, `--codex`, `--claude`. It prints where it installed (e.g. `~/.cursor/skills/dubbing/`, `~/.agents/skills/dubbing/`).
+The installer always installs into the shared `~/.agents/skills/` folder, plus every agent it finds on this machine, including agents it has no special support for (any `~/.<agent>/skills/` folder that already holds skills). It prints where it installed.
 
-If your host loads skills at startup, tell the user to restart the app (or reload the window) once.
+If your agent was not among them, install to it directly:
+
+- You know your skills folder: `npx perso-dubbing --dir <that folder>`
+- Otherwise, by your own name: `npx perso-dubbing --host <your-agent-name>` (installs to `~/.<your-agent-name>/skills/`)
+
+If your agent loads skills at startup, tell the user to restart the app (or reload the window) once. If it has no skills feature at all, that is fine: read `~/.agents/skills/dubbing/SKILL.md` (and `srt`, `clip`, `tts` next to it) and follow it yourself; every skill is a set of `node` commands.
 
 ## Step 3 — First dub
 

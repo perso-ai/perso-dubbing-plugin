@@ -60,7 +60,7 @@ async function uploadOrSplit(localPath, spaceSeq, depth, startMs = 0, spanMs = n
     }
   }
   try {
-    if (depth === 0) log('Uploading video... (large videos take a while)');
+    if (depth === 0) log('Uploading... (large files take a while)');
     const { seq: mediaSeq, kind, durationSec } = await upload({ source: 'local', localPath, originalName: basename(localPath) }, spaceSeq);
     return [{ path: localPath, mediaSeq, kind, durationSec, startMs, endMs: spanMs == null ? null : startMs + spanMs }];
   } catch (e) {

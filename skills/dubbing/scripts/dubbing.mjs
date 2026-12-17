@@ -101,6 +101,7 @@ const USAGE = [
   '  --no-save       leave the result on the server without downloading it (single/unsplit input only; not with --lipsync)',
   '  --allow-split   confirm the automatic split → process → merge of an over-limit input (set on the re-run after [split-confirm])',
   '  --allow-preview confirm dubbing only the first 30 seconds on a Free plan (set on the re-run after [free-limit])',
+  '  --tts-as-is     dub a /tts audio as it is although it has edits not yet regenerated (set on the re-run after [tts-stale])',
 ].join('\n');
 
 function parseArgs(argv) {
@@ -116,6 +117,7 @@ function parseArgs(argv) {
     else if (t === '--allow-split') a.allowSplit = true; // user confirmed auto split→dub→merge (set on the re-run after [split-confirm])
     else if (t === '--allow-preview') a.allowPreview = true; // free plan: user confirmed dubbing only the first 30s (set on the re-run after [free-limit])
     else if (t === '--no-save') a.noSave = true; // server-only: skip downloading the result (single/unsplit input only)
+    else if (t === '--tts-as-is') a.ttsAsIs = true; // user chose to dub a /tts audio that has edits not yet regenerated
     else if (t in VALUE_FLAGS) {
       const v = argv[++i];
       if (v === undefined || v.startsWith('--')) throw new UsageError(`Missing value for ${t}`);
@@ -708,6 +710,25 @@ async function finishPool(allResults, perInput, ctx) {
   }
 }
 
+// /tts results as dubbing input (the audio file or its .tts.json): stop if edits were made after the
+// audio was built (the user decides: regenerate first, or dub it as is), and take the text's language
+// as the source when every input is a /tts result in one language the dubbing list knows.
+async function applyTtsInputs(args, inputs) {
+  const tts = inputs.filter((i) => i.tts);
+  if (!tts.length) return;
+  const stale = tts.filter((i) => i.tts.stale);
+  if (stale.length && !args.ttsAsIs) {
+    for (const i of stale) console.log(`[tts-stale] ${labelOf(i)}: the script was edited after this audio was made, so the audio does not have those edits yet. Ask the user: make the audio again first (tts worker: --project "${i.tts.statePath}" --regenerate, then dub the same file), or dub the current audio as is (re-run this command with --tts-as-is).`);
+    throw new ExitCode(0);
+  }
+  if (args.source && args.source !== 'auto') return;
+  const langs = new Set(inputs.map((i) => i.tts?.lang ?? null));
+  if (langs.size !== 1 || langs.has(null)) return;
+  const index = await getLanguageIndex().catch(() => null);
+  const code = index ? resolveLanguage(index, [...langs][0])?.code : null;
+  if (code) { args.source = code; log(`source language from the TTS script: ${code}`); }
+}
+
 // New run: schedule all inputs as a single pool. Per-input split/upload happens once (secures mediaSeq) → reused per language.
 async function runPool(args) {
   if (args.noSave && args.lipsync) throw new UsageError('--no-save cannot be combined with --lipsync (the lip-synced video must be downloaded).');
@@ -717,6 +738,7 @@ async function runPool(args) {
   const wantedTargets = String(args.target).split(',').map((t) => t.trim()).filter(Boolean); // --target en,ja,ko
   if (!wantedTargets.length) throw new UsageError('No target language specified (--target en,ja,...)');
   let inputs = await expandInputs(args.inputs, { recursive: args.recursive });
+  await applyTtsInputs(args, inputs);
   if (args.lipsync) {
     // Lip-sync applies to video only — drop audio inputs up-front (before any upload).
     const isAudioInput = (i) => AUDIO_EXT.test(i.originalName ?? i.localPath ?? '');
