@@ -1,6 +1,6 @@
 {
   "name": "perso-dubbing",
-  "version": "0.8.19",
+  "version": "0.8.20",
   "description": "Perso AI video auto-dubbing agent skill — dubbing, lip-sync, audio separation, SRT subtitle extraction & translation, text-to-speech (Claude Code / Codex / Cursor / Antigravity / any Agent Skills agent)",
   "license": "MIT",
   "type": "module",
